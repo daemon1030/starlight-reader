@@ -112,6 +112,16 @@ select:focus-visible {
   font-weight: 700;
   white-space: nowrap;
 }
+.brand-icon {
+  display: block;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  background: #fff;
+  border: 1px solid #e6e8e5;
+  border-radius: 7px;
+}
 .brand strong span {
   color: var(--accent);
 }

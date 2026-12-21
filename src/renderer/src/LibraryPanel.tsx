@@ -471,7 +471,7 @@ export function LibraryPanel({
                   <p className="delete-description">
                     {editor.action === "removeFolder"
                       ? `‘${nameOf(editor.folder!)}’ 폴더와 하위 폴더를 삭제하고 안에 있는 논문은 상위 폴더로 이동합니다.`
-                      : `‘${editor.paper!.title}’ 논문을 라이브러리에서 삭제합니다. Folio에 저장된 메모와 대화도 삭제됩니다.`}
+                      : `‘${editor.paper!.title}’ 논문을 라이브러리에서 삭제합니다. StarLight에 저장된 메모와 대화도 삭제됩니다.`}
                   </p>
                 ) : moving ? (
                   <label>

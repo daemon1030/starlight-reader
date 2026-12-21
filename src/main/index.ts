@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
 import { join } from "node:path";
 import { mkdir, readFile } from "node:fs/promises";
 import * as db from "./database";
@@ -16,18 +16,30 @@ import type {
 } from "../shared/types";
 let window: BrowserWindow | null = null;
 const dev = !app.isPackaged;
-if (dev)
-  app.setPath(
-    "userData",
-    process.env.FOLIO_TEST_DATA || join(app.getPath("appData"), "Folio Dev"),
-  );
+app.setPath(
+  "userData",
+  process.env.FOLIO_TEST_DATA ||
+    join(app.getPath("appData"), dev ? "Folio Dev" : "Folio"),
+);
+// Keep the existing macOS Keychain identity until Electron initializes it.
 app.setName(dev ? "Folio Dev" : "Folio");
+const appIcon = dev
+  ? join(
+      app.getAppPath(),
+      "src",
+      "renderer",
+      "src",
+      "assets",
+      "starlight-app.png",
+    )
+  : join(process.resourcesPath, "starlight.png");
 function createWindow() {
   window = new BrowserWindow({
     width: 1420,
     height: 920,
     minWidth: 820,
     minHeight: 600,
+    icon: appIcon,
     backgroundColor: "#f6f5f2",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     trafficLightPosition: { x: 18, y: 18 },
@@ -61,6 +73,18 @@ function register<T extends unknown[]>(
   });
 }
 app.whenReady().then(async () => {
+  if (process.platform === "darwin") {
+    try {
+      if (safeStorage.isEncryptionAvailable()) {
+        // Initialize the legacy encryption key before applying the new display name.
+        safeStorage.encryptString("StarLight");
+      }
+    } catch {
+      // The application can still open when the OS Keychain is unavailable.
+    }
+  }
+  app.setName(dev ? "StarLight Dev" : "StarLight");
+  if (process.platform === "darwin") app.dock?.setIcon(appIcon);
   await mkdir(app.getPath("userData"), { recursive: true });
   db.openDatabase();
   createWindow();

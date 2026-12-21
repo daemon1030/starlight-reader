@@ -1,8 +1,8 @@
 {
-  "name": "folio",
+  "name": "starlight-reader",
   "version": "0.1.0",
   "private": true,
-  "description": "Local-first AI research paper reader",
+  "description": "AI-powered desktop research paper reader with side-by-side translation, contextual chat, and a personal library.",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev --watch",
@@ -44,7 +44,14 @@
   },
   "build": {
     "appId": "app.folio.reader",
-    "productName": "Folio",
+    "productName": "StarLight",
+    "icon": "src/renderer/src/assets/starlight-app.png",
+    "extraResources": [
+      {
+        "from": "src/renderer/src/assets/starlight-app.png",
+        "to": "starlight.png"
+      }
+    ],
     "directories": {
       "output": "release"
     },

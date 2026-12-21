@@ -148,7 +148,7 @@ export async function signIn(id?: string): Promise<AuthStatus> {
         }
         res
           .writeHead(200, { "Content-Type": "text/plain; charset=utf-8" })
-          .end("Folio로 돌아가세요. 인증 결과를 확인합니다.");
+          .end("StarLight로 돌아가세요. 인증 결과를 확인합니다.");
         finish(undefined, { code, clientId, redirect });
       });
       const timer = setTimeout(
@@ -175,7 +175,7 @@ export async function signIn(id?: string): Promise<AuthStatus> {
           code_challenge_method: "S256",
           code_challenge: challenge,
         };
-        if (!existing) params.agent_name_hint = "Folio";
+        if (!existing) params.agent_name_hint = "StarLight";
         else if (existing.idToken) params.id_token_hint = existing.idToken;
         shell
           .openExternal(

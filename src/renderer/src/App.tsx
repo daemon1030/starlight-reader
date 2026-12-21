@@ -39,6 +39,7 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import "pdfjs-dist/web/pdf_viewer.css";
 import "./styles.css";
+import starLightIcon from "./assets/starlight.png";
 import { PdfView } from "./PdfView";
 import { TranslationPage, TranslationActions } from "./TranslationPage";
 import { visiblePage, scrollToPage, scrollWithin } from "./readerScroll";
@@ -128,11 +129,11 @@ const errorText = (e: unknown) =>
     ? e.message.replace(/^Error invoking remote method '[^']+': Error: /, "")
     : String(e);
 const uid = () => crypto.randomUUID();
-function FolioBrand() {
+function StarLightBrand() {
   return (
     <span className="brand">
-      <BookOpen size={22} />
-      <strong>folio<span>.</span></strong>
+      <img className="brand-icon" src={starLightIcon} alt="" />
+      <strong>StarLight</strong>
     </span>
   );
 }
@@ -212,7 +213,7 @@ function SettingsDialog({
         <header>
           <div>
             <h2>환경 설정</h2>
-            <p>Folio의 읽기 환경과 AI 연결을 관리합니다.</p>
+            <p>StarLight의 읽기 환경과 AI 연결을 관리합니다.</p>
           </div>
           <IconButton title="닫기" onClick={onClose}>
             <X size={20} />
@@ -1605,7 +1606,7 @@ export default function App() {
                   setSidebarDetail(false);
                 }}
               >
-                <FolioBrand />
+                <StarLightBrand />
                 <PanelLeftOpen size={17} className="rail-brand-toggle" />
               </button>
               <div className="rail-divider" />
@@ -1654,7 +1655,7 @@ export default function App() {
                     <ChevronLeft size={17} />
                   </IconButton>
                 )}
-                <FolioBrand />
+                <StarLightBrand />
               </div>
               {sidebar ? (
                 <IconButton
@@ -2154,7 +2155,7 @@ export default function App() {
                             messages.map((m, i) => (
                               <div key={i} className={`message ${m.role}`}>
                                 <div className="message-role">
-                                  {m.role === "user" ? "나" : "Folio AI"}
+                                  {m.role === "user" ? "나" : "StarLight AI"}
                                   {m.page && (
                                     <button onClick={() => goPage(m.page!)}>
                                       p. {m.page}
