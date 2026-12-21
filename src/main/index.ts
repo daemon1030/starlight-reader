@@ -1,0 +1,135 @@
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { join } from "node:path";
+import { mkdir, readFile } from "node:fs/promises";
+import * as db from "./database";
+import * as auth from "./auth";
+import * as ai from "./providers";
+import type {
+  ChatRequest,
+  Note,
+  PageData,
+  Paper,
+  Settings,
+  TranslateRequest,
+  Message,
+  Provider,
+} from "../shared/types";
+let window: BrowserWindow | null = null;
+const dev = !app.isPackaged;
+if (dev)
+  app.setPath(
+    "userData",
+    process.env.FOLIO_TEST_DATA || join(app.getPath("appData"), "Folio Dev"),
+  );
+app.setName(dev ? "Folio Dev" : "Folio");
+function createWindow() {
+  window = new BrowserWindow({
+    width: 1420,
+    height: 920,
+    minWidth: 820,
+    minHeight: 600,
+    backgroundColor: "#f6f5f2",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    trafficLightPosition: { x: 18, y: 18 },
+    webPreferences: {
+      preload: join(__dirname, "../preload/index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-navigate", (e) => e.preventDefault());
+  if (dev && process.env.ELECTRON_RENDERER_URL)
+    void window.loadURL(process.env.ELECTRON_RENDERER_URL);
+  else void window.loadFile(join(__dirname, "../renderer/index.html"));
+  window.on("closed", () => {
+    window = null;
+  });
+}
+function register<T extends unknown[]>(
+  channel: string,
+  fn: (...args: T) => unknown,
+) {
+  ipcMain.handle(channel, (e, ...args) => {
+    if (
+      e.sender !== window?.webContents ||
+      e.senderFrame !== e.sender.mainFrame
+    )
+      throw new Error("Invalid sender");
+    return fn(...(args as T));
+  });
+}
+app.whenReady().then(async () => {
+  await mkdir(app.getPath("userData"), { recursive: true });
+  db.openDatabase();
+  createWindow();
+  register("pickPdf", async () => {
+    const result = await dialog.showOpenDialog(window!, {
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+      properties: ["openFile", "multiSelections"],
+    });
+    return result.canceled
+      ? []
+      : Promise.all(result.filePaths.map(db.importPaper));
+  });
+  register("importPaths", (paths: string[]) =>
+    Promise.all(paths.map(db.importPaper)),
+  );
+  register("listPapers", db.listPapers);
+  register(
+    "readPdf",
+    async (id: string) => new Uint8Array(await readFile(db.getPaper(id).path)),
+  );
+  register(
+    "updatePaper",
+    (
+      id: string,
+      patch: Partial<Pick<Paper, "title" | "folder" | "pages" | "lastPage">>,
+    ) => db.updatePaper(id, patch),
+  );
+  register("savePages", (id: string, pages: PageData[]) =>
+    db.savePages(id, pages),
+  );
+  register("loadPages", db.loadPages);
+  register("translate", (req: TranslateRequest) => ai.translate(req));
+  register("chat", async (req: ChatRequest) => {
+    try {
+      await ai.chat(req, (delta) =>
+        window?.webContents.send("stream", { requestId: req.requestId, delta }),
+      );
+      window?.webContents.send("stream", {
+        requestId: req.requestId,
+        done: true,
+      });
+    } catch (e) {
+      window?.webContents.send("stream", {
+        requestId: req.requestId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+      throw e;
+    }
+  });
+  register("cancel", ai.cancel);
+  register("listNotes", db.listNotes);
+  register("saveNote", (note: Note) => db.saveNote(note));
+  register("removeNote", db.removeNote);
+  register("loadMessages", db.loadMessages);
+  register("saveMessages", (id: string, messages: Message[]) =>
+    db.saveMessages(id, messages),
+  );
+  register("getSettings", db.getSettings);
+  register("saveSettings", (settings: Settings) => db.saveSettings(settings));
+  register("getAuth", auth.status);
+  register("saveApiKey", auth.saveApiKey);
+  register("signIn", auth.signIn);
+  register("signOut", auth.signOut);
+  register("selectAccount", auth.selectAccount);
+  register("listModels", (provider: Provider) => ai.listModels(provider));
+  app.on("activate", () => {
+    if (!window) createWindow();
+  });
+});
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});

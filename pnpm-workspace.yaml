@@ -1,0 +1,6 @@
+allowBuilds:
+  electron: true
+  esbuild: true
+  '@swc/core': true
+  core-js: false
+  electron-winstaller: false
