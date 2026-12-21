@@ -1,26 +1,28 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent } from "react";
 import type { Box, PageData, Note, Sentence } from "../../shared/types";
 import { pdfjs, type PDFDocumentProxy } from "./pdf";
+import { visiblePage } from "./readerScroll";
 import type { PageViewport } from "pdfjs-dist/types/src/display/page_viewport";
-interface Props {
+interface PageProps {
   doc: PDFDocumentProxy;
   page: number;
-  scale: number;
+  width: number;
+  height: number;
   data?: PageData;
   hover: string;
   notes: Note[];
   areaMode: boolean;
   onHover(id: string): void;
-  onSelect(text: string, sentence?: Sentence): void;
-  onImage(image: string): void;
+  onSelect(text: string, sentence: Sentence | undefined, page: number): void;
+  onImage(image: string, page: number): void;
   onError(text: string): void;
-  onScroll(): void;
 }
-export function PdfView({
+function PdfPage({
   doc,
   page,
-  scale,
+  width,
+  height,
   data,
   hover,
   notes,
@@ -29,29 +31,20 @@ export function PdfView({
   onSelect,
   onImage,
   onError,
-  onScroll,
-}: Props) {
+}: PageProps) {
   const canvas = useRef<HTMLCanvasElement>(null),
     layer = useRef<HTMLDivElement>(null),
     container = useRef<HTMLDivElement>(null),
     viewportRef = useRef<PageViewport | null>(null);
-  const [size, setSize] = useState({ width: 600, height: 800 }),
-    [available, setAvailable] = useState(600),
-    [drag, setDrag] = useState<{
-      x: number;
-      y: number;
-      endX: number;
-      endY: number;
-    } | null>(null);
-  const wrapper = useRef<HTMLDivElement>(null),
-    dragRef = useRef<typeof drag>(null);
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) =>
-      setAvailable(Math.max(260, entry.contentRect.width - 56)),
-    );
-    if (wrapper.current) observer.observe(wrapper.current);
-    return () => observer.disconnect();
-  }, []);
+  const [drag, setDrag] = useState<{
+    x: number;
+    y: number;
+    endX: number;
+    endY: number;
+  } | null>(null);
+  const dragRef = useRef<typeof drag>(null);
+  const [viewport, setViewport] = useState<PageViewport | null>(null);
+  const size = { width, height };
   useEffect(() => {
     let disposed = false;
     let task:
@@ -64,10 +57,10 @@ export function PdfView({
         if (disposed || !canvas.current || !layer.current) return;
         const original = p.getViewport({ scale: 1 });
         const view = p.getViewport({
-          scale: (available / original.width) * scale,
+          scale: width / original.width,
         });
         viewportRef.current = view;
-        setSize({ width: view.width, height: view.height });
+        setViewport(view);
         const c = canvas.current;
         const ratio = Math.min(window.devicePixelRatio || 1, 2);
         c.width = Math.round(view.width * ratio);
@@ -101,9 +94,9 @@ export function PdfView({
       task?.cancel();
       textLayer?.cancel();
     };
-  }, [doc, page, scale, available]);
+  }, [doc, page, width]);
   function rect(box: Box) {
-    const v = viewportRef.current;
+    const v = viewport;
     if (!v) return { left: 0, top: 0, width: 0, height: 0 };
     const [a, b] = v.convertToViewportPoint(box[0], box[1]);
     const [c, d] = v.convertToViewportPoint(box[2], box[3]);
@@ -188,7 +181,7 @@ export function PdfView({
           viewport,
           transform: [1, 0, 0, 1, -x * adjusted, -y * adjusted],
         }).promise;
-        onImage(crop.toDataURL("image/png"));
+        onImage(crop.toDataURL("image/png"), page);
       } catch {
         const factor = c.width / size.width;
         crop.width = Math.round(w * factor);
@@ -206,7 +199,7 @@ export function PdfView({
             crop.width,
             crop.height,
           );
-        onImage(crop.toDataURL("image/png"));
+        onImage(crop.toDataURL("image/png"), page);
       }
       return;
     }
@@ -218,10 +211,11 @@ export function PdfView({
         selected,
         data?.sentences.find((s) => s.originalText.includes(selected)) ||
           sentence,
+        page,
       );
     else if (sentence) {
       onHover(sentence.id);
-      onSelect(sentence.originalText, sentence);
+      onSelect(sentence.originalText, sentence, page);
     }
   }
   const highlights =
@@ -229,53 +223,279 @@ export function PdfView({
       (s) => s.id === hover || notes.some((n) => n.sentenceId === s.id),
     ) || [];
   return (
-    <div ref={wrapper} className="pdf-scroll" onScroll={onScroll}>
+    <div
+      className="paper-canvas"
+      ref={container}
+      style={{
+        width: size.width,
+        height: size.height,
+        cursor: areaMode ? "crosshair" : undefined,
+      }}
+      onPointerMove={move}
+      onPointerLeave={() => onHover("")}
+      onPointerDown={down}
+      onPointerUp={up}
+    >
+      <canvas ref={canvas} />
       <div
-        className="paper-canvas"
-        ref={container}
-        style={{
-          width: size.width,
-          height: size.height,
-          cursor: areaMode ? "crosshair" : undefined,
-        }}
-        onPointerMove={move}
-        onPointerLeave={() => onHover("")}
-        onPointerDown={down}
-        onPointerUp={up}
-      >
-        <canvas ref={canvas} />
+        ref={layer}
+        className="textLayer"
+        style={{ pointerEvents: areaMode ? "none" : undefined }}
+      />
+      {highlights.flatMap((s) =>
+        s.regions
+          .filter((r) => r.page === page)
+          .flatMap((r) =>
+            r.boxes.map((b, i) => (
+              <div
+                key={`${s.id}-${i}`}
+                className={`pdf-highlight ${s.id === hover ? "active" : ""}`}
+                style={{
+                  ...rect(b),
+                  background: notes.find((n) => n.sentenceId === s.id)?.color,
+                }}
+              />
+            )),
+          ),
+      )}
+      {drag && (
         <div
-          ref={layer}
-          className="textLayer"
-          style={{ pointerEvents: areaMode ? "none" : undefined }}
+          className="area-selection"
+          style={{
+            left: Math.min(drag.x, drag.endX),
+            top: Math.min(drag.y, drag.endY),
+            width: Math.abs(drag.endX - drag.x),
+            height: Math.abs(drag.endY - drag.y),
+          }}
         />
-        {highlights.flatMap((s) =>
-          s.regions
-            .filter((r) => r.page === page)
-            .flatMap((r) =>
-              r.boxes.map((b, i) => (
+      )}
+    </div>
+  );
+}
+
+interface ViewProps extends Omit<
+  PageProps,
+  "page" | "width" | "height" | "data"
+> {
+  scale: number;
+  pages: Record<number, PageData>;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  onScroll(): void;
+  translation?: (page: number) => React.ReactNode;
+  originalActions?: (page: number) => React.ReactNode;
+  leftPercent: number;
+  onResizeStart(event: PointerEvent<HTMLDivElement>): void;
+  onResize(event: PointerEvent<HTMLDivElement>): void;
+}
+function PdfPageSlot({
+  scrollRef,
+  ...props
+}: PageProps & { scrollRef: React.RefObject<HTMLDivElement | null> }) {
+  const slot = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisible(entries.some((entry) => entry.isIntersecting));
+      },
+      { root: scrollRef.current, rootMargin: "850px 0px" },
+    );
+    if (slot.current) observer.observe(slot.current);
+    return () => observer.disconnect();
+  }, [scrollRef]);
+  return (
+    <div
+      ref={slot}
+      className="pdf-page-slot"
+      data-page={props.page}
+      style={{ width: props.width, height: props.height }}
+      aria-label={`${props.page}페이지`}
+    >
+      {visible ? (
+        <PdfPage {...props} />
+      ) : (
+        <div className="pdf-page-placeholder" />
+      )}
+    </div>
+  );
+}
+export function PdfView({
+  doc,
+  scale,
+  pages,
+  scrollRef,
+  onScroll,
+  translation,
+  originalActions,
+  leftPercent,
+  onResizeStart,
+  onResize,
+  ...props
+}: ViewProps) {
+  const [available, setAvailable] = useState(600);
+  const [ratios, setRatios] = useState<Record<number, number>>({});
+  const availableRef = useRef(600);
+  const resizeAnchor = useRef<{
+    page: number;
+    progress: number;
+    atBottom: boolean;
+  } | null>(null);
+  function rememberScrollAnchor(element: HTMLElement) {
+    if (element.scrollTop <= 1) {
+      resizeAnchor.current = null;
+      return;
+    }
+    const page = visiblePage(element);
+    const slot = page
+      ? element.querySelector<HTMLElement>(
+          `.reader-page-card[data-page="${page}"]`,
+        )
+      : null;
+    if (slot && page) {
+      const rect = slot.getBoundingClientRect();
+      const line =
+        element.getBoundingClientRect().top +
+        Math.min(element.clientHeight * 0.25, 160);
+      resizeAnchor.current = {
+        page,
+        progress: (line - rect.top) / Math.max(1, rect.height),
+        atBottom:
+          element.scrollTop + element.clientHeight >= element.scrollHeight - 2,
+      };
+    }
+  }
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = Math.max(100, entry.contentRect.width);
+      if (Math.abs(next - availableRef.current) < 0.5) return;
+      rememberScrollAnchor(element);
+      availableRef.current = next;
+      setAvailable(next);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [scrollRef]);
+  useLayoutEffect(() => {
+    const anchor = resizeAnchor.current;
+    const element = scrollRef.current;
+    if (!anchor || !element) return;
+    resizeAnchor.current = null;
+    if (anchor.atBottom) {
+      element.scrollTop = element.scrollHeight - element.clientHeight;
+      return;
+    }
+    const slot = element.querySelector<HTMLElement>(
+      `.reader-page-card[data-page="${anchor.page}"]`,
+    );
+    if (!slot) return;
+    const rect = slot.getBoundingClientRect();
+    const line =
+      element.getBoundingClientRect().top +
+      Math.min(element.clientHeight * 0.25, 160);
+    element.scrollTop += rect.top + rect.height * anchor.progress - line;
+  }, [available, ratios, scrollRef]);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      for (let start = 1; start <= doc.numPages && !cancelled; start += 12) {
+        const numbers = Array.from(
+          { length: Math.min(12, doc.numPages - start + 1) },
+          (_, i) => i + start,
+        );
+        const measured = await Promise.all(
+          numbers.map(async (number) => {
+            try {
+              const viewport = (await doc.getPage(number)).getViewport({
+                scale: 1,
+              });
+              return [number, viewport.height / viewport.width] as const;
+            } catch {
+              return [number, 1.414] as const;
+            }
+          }),
+        );
+        if (!cancelled) {
+          if (scrollRef.current) rememberScrollAnchor(scrollRef.current);
+          setRatios((old) => ({ ...old, ...Object.fromEntries(measured) }));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [doc]);
+  const dividerWidth = translation ? 6 : 0;
+  const baseWidth = Math.max(120, available - dividerWidth);
+  const actionGutter = !translation && originalActions ? 84 : 0;
+  const originalWidth = Math.max(
+    120,
+    Math.min(860, baseWidth * 0.68, baseWidth - actionGutter * 2),
+  );
+  const pdfWidth =
+    (translation ? (baseWidth * leftPercent) / 100 : originalWidth) * scale;
+  const translationWidth = translation
+    ? (baseWidth * (100 - leftPercent)) / 100
+    : 0;
+  const cardWidth = pdfWidth + translationWidth + dividerWidth;
+  return (
+    <div ref={scrollRef} className="pdf-scroll" onScroll={onScroll}>
+      <div
+        className="pdf-page-stack"
+        style={{ minWidth: cardWidth + actionGutter * 2 }}
+      >
+        {Array.from({ length: doc.numPages }, (_, i) => i + 1).map((page) => {
+          const height = pdfWidth * (ratios[page] ?? ratios[1] ?? 1.414);
+          return (
+            <div
+              className={`reader-page-card ${translation ? "paired-page" : "original-only"}`}
+              key={page}
+              data-page={page}
+              style={{ width: cardWidth, height }}
+            >
+              <PdfPageSlot
+                doc={doc}
+                page={page}
+                width={pdfWidth}
+                height={height}
+                data={pages[page]}
+                scrollRef={scrollRef}
+                {...props}
+              />
+              {translation && (
+                <>
+                  <div
+                    className="split-handle page-split-handle"
+                    title="패널 크기 조절"
+                    onPointerDown={onResizeStart}
+                    onPointerMove={onResize}
+                  />
+                  <div
+                    className="page-translation-pane"
+                    style={{ width: translationWidth, height }}
+                  >
+                    <div
+                      className="translation-scroll"
+                      aria-label={`번역 ${page}페이지`}
+                      data-page-number={page}
+                    >
+                      {translation(page)}
+                    </div>
+                  </div>
+                </>
+              )}
+              {!translation && originalActions && (
                 <div
-                  key={`${s.id}-${i}`}
-                  className={`pdf-highlight ${s.id === hover ? "active" : ""}`}
-                  style={{
-                    ...rect(b),
-                    background: notes.find((n) => n.sentenceId === s.id)?.color,
-                  }}
-                />
-              )),
-            ),
-        )}
-        {drag && (
-          <div
-            className="area-selection"
-            style={{
-              left: Math.min(drag.x, drag.endX),
-              top: Math.min(drag.y, drag.endY),
-              width: Math.abs(drag.endX - drag.x),
-              height: Math.abs(drag.endY - drag.y),
-            }}
-          />
-        )}
+                  className="translation-action-rail"
+                  aria-label={`${page}페이지 번역 작업`}
+                >
+                  {originalActions(page)}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
