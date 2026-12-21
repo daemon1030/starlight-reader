@@ -6,9 +6,15 @@ import type {
   TranslateRequest,
   Translation,
   ChatRequest,
+  PageData,
 } from "../shared/types";
 import { apiKey, oauthToken } from "./auth";
-import { getPaper, loadTranslation, saveTranslation } from "./database";
+import {
+  getPaper,
+  loadPages,
+  loadTranslation,
+  saveTranslation,
+} from "./database";
 const active = new Map<string, AbortController>();
 export function cancel(id: string) {
   active.get(id)?.abort();
@@ -145,23 +151,41 @@ const translationSchema = {
   required: ["translations"],
   additionalProperties: false,
 };
+function translationKey(
+  documentId: string,
+  page: PageData,
+  settings: Settings,
+) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        "translation-v2",
+        documentId,
+        page.page,
+        page.sentences.map((s) => [s.id, s.originalText]),
+        settings.provider,
+        settings.model,
+        settings.glossary,
+      ]),
+    )
+    .digest("hex");
+}
+export function cachedTranslations(
+  documentId: string,
+  settings: Settings,
+): Record<number, Translation[]> {
+  const result: Record<number, Translation[]> = {};
+  for (const page of loadPages(documentId)) {
+    const cached = loadTranslation(translationKey(documentId, page, settings));
+    if (cached) result[page.page] = cached;
+  }
+  return result;
+}
 export async function translate(req: TranslateRequest): Promise<Translation[]> {
   const controller = new AbortController();
   active.set(req.requestId, controller);
   try {
-    const key = createHash("sha256")
-      .update(
-        JSON.stringify([
-          "translation-v2",
-          req.paper.id,
-          req.page.page,
-          req.page.sentences.map((s) => [s.id, s.originalText]),
-          req.settings.provider,
-          req.settings.model,
-          req.settings.glossary,
-        ]),
-      )
-      .digest("hex");
+    const key = translationKey(req.paper.id, req.page, req.settings);
     const cached = loadTranslation(key);
     if (cached) return cached;
     if (req.settings.provider === "mock")

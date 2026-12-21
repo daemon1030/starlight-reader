@@ -23,6 +23,7 @@ export interface Paper {
   pages: number;
   lastPage: number;
   updatedAt: number;
+  saved: boolean;
 }
 export interface Translation {
   id: string;
@@ -43,6 +44,12 @@ export interface Message {
   page?: number;
   image?: string;
 }
+export interface ChatSession {
+  id: string;
+  documentId: string;
+  title: string;
+  updatedAt: number;
+}
 export type Provider = "mock" | "openai" | "chatgpt";
 export interface Settings {
   provider: Provider;
@@ -52,6 +59,10 @@ export interface Settings {
   mode: "current" | "smart" | "all";
   theme: "light" | "dark";
   glossary: string;
+  sidebarWidth?: number;
+  chatWidth?: number;
+  openTabs?: string[];
+  activePaperId?: string | null;
 }
 export interface AuthAccount {
   id: string;
@@ -91,33 +102,54 @@ export interface StreamEvent {
 export const defaultSettings: Settings = {
   provider: "mock",
   model: "",
-  autoTranslate: true,
+  autoTranslate: false,
   sync: true,
   mode: "smart",
   theme: "light",
   glossary: "",
 };
 export interface FolioAPI {
-  pickPdf(): Promise<Paper[]>;
-  importPaths(paths: string[]): Promise<Paper[]>;
+  pickPdf(folder?: string, saved?: boolean): Promise<Paper[]>;
+  importPaths(
+    paths: string[],
+    folder?: string,
+    saved?: boolean,
+  ): Promise<Paper[]>;
   filePath(file: File): string;
   listPapers(): Promise<Paper[]>;
+  listFolders(): Promise<string[]>;
+  createFolder(parent: string, name: string): Promise<string>;
+  changeFolder(folder: string, parent: string, name: string): Promise<string>;
+  removeFolder(folder: string): Promise<void>;
+  removePaper(id: string): Promise<void>;
   readPdf(id: string): Promise<Uint8Array>;
   updatePaper(
     id: string,
-    patch: Partial<Pick<Paper, "title" | "folder" | "pages" | "lastPage">>,
+    patch: Partial<
+      Pick<Paper, "title" | "folder" | "pages" | "lastPage" | "saved">
+    >,
   ): Promise<void>;
   savePages(documentId: string, pages: PageData[]): Promise<void>;
   loadPages(documentId: string): Promise<PageData[]>;
   translate(request: TranslateRequest): Promise<Translation[]>;
+  cachedTranslations(
+    documentId: string,
+    settings: Settings,
+  ): Promise<Record<number, Translation[]>>;
   chat(request: ChatRequest): Promise<void>;
   cancel(requestId: string): Promise<void>;
   onStream(fn: (event: StreamEvent) => void): () => void;
   listNotes(documentId: string): Promise<Note[]>;
   saveNote(note: Note): Promise<void>;
   removeNote(id: string): Promise<void>;
-  loadMessages(documentId: string): Promise<Message[]>;
-  saveMessages(documentId: string, messages: Message[]): Promise<void>;
+  listChatSessions(documentId: string): Promise<ChatSession[]>;
+  createChatSession(documentId: string): Promise<ChatSession>;
+  loadMessages(documentId: string, sessionId?: string): Promise<Message[]>;
+  saveMessages(
+    documentId: string,
+    messages: Message[],
+    sessionId?: string,
+  ): Promise<void>;
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;
   getAuth(): Promise<AuthStatus>;

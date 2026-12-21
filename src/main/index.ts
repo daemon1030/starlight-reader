@@ -64,19 +64,26 @@ app.whenReady().then(async () => {
   await mkdir(app.getPath("userData"), { recursive: true });
   db.openDatabase();
   createWindow();
-  register("pickPdf", async () => {
+  register("pickPdf", async (folder: string = "", saved: boolean = true) => {
     const result = await dialog.showOpenDialog(window!, {
       filters: [{ name: "PDF", extensions: ["pdf"] }],
       properties: ["openFile", "multiSelections"],
     });
     return result.canceled
       ? []
-      : Promise.all(result.filePaths.map(db.importPaper));
+      : db.importPaths(result.filePaths, folder, saved);
   });
-  register("importPaths", (paths: string[]) =>
-    Promise.all(paths.map(db.importPaper)),
+  register(
+    "importPaths",
+    (paths: string[], folder: string = "", saved: boolean = true) =>
+      db.importPaths(paths, folder, saved),
   );
   register("listPapers", db.listPapers);
+  register("listFolders", db.listFolders);
+  register("createFolder", db.createFolder);
+  register("changeFolder", db.changeFolder);
+  register("removeFolder", db.removeFolder);
+  register("removePaper", db.removePaper);
   register(
     "readPdf",
     async (id: string) => new Uint8Array(await readFile(db.getPaper(id).path)),
@@ -85,7 +92,9 @@ app.whenReady().then(async () => {
     "updatePaper",
     (
       id: string,
-      patch: Partial<Pick<Paper, "title" | "folder" | "pages" | "lastPage">>,
+      patch: Partial<
+        Pick<Paper, "title" | "folder" | "pages" | "lastPage" | "saved">
+      >,
     ) => db.updatePaper(id, patch),
   );
   register("savePages", (id: string, pages: PageData[]) =>
@@ -93,6 +102,7 @@ app.whenReady().then(async () => {
   );
   register("loadPages", db.loadPages);
   register("translate", (req: TranslateRequest) => ai.translate(req));
+  register("cachedTranslations", ai.cachedTranslations);
   register("chat", async (req: ChatRequest) => {
     try {
       await ai.chat(req, (delta) =>
@@ -114,9 +124,13 @@ app.whenReady().then(async () => {
   register("listNotes", db.listNotes);
   register("saveNote", (note: Note) => db.saveNote(note));
   register("removeNote", db.removeNote);
+  register("listChatSessions", db.listChatSessions);
+  register("createChatSession", db.createChatSession);
   register("loadMessages", db.loadMessages);
-  register("saveMessages", (id: string, messages: Message[]) =>
-    db.saveMessages(id, messages),
+  register(
+    "saveMessages",
+    (id: string, messages: Message[], sessionId?: string) =>
+      db.saveMessages(id, messages, sessionId),
   );
   register("getSettings", db.getSettings);
   register("saveSettings", (settings: Settings) => db.saveSettings(settings));

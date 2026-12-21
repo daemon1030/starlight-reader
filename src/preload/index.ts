@@ -1,15 +1,25 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { FolioAPI, StreamEvent } from "../shared/types";
 const api: FolioAPI = {
-  pickPdf: () => ipcRenderer.invoke("pickPdf"),
-  importPaths: (paths) => ipcRenderer.invoke("importPaths", paths),
+  pickPdf: (folder, saved) => ipcRenderer.invoke("pickPdf", folder, saved),
+  importPaths: (paths, folder, saved) =>
+    ipcRenderer.invoke("importPaths", paths, folder, saved),
   filePath: (file) => webUtils.getPathForFile(file),
   listPapers: () => ipcRenderer.invoke("listPapers"),
+  listFolders: () => ipcRenderer.invoke("listFolders"),
+  createFolder: (parent, name) =>
+    ipcRenderer.invoke("createFolder", parent, name),
+  changeFolder: (folder, parent, name) =>
+    ipcRenderer.invoke("changeFolder", folder, parent, name),
+  removeFolder: (folder) => ipcRenderer.invoke("removeFolder", folder),
+  removePaper: (id) => ipcRenderer.invoke("removePaper", id),
   readPdf: (id) => ipcRenderer.invoke("readPdf", id),
   updatePaper: (id, patch) => ipcRenderer.invoke("updatePaper", id, patch),
   savePages: (id, pages) => ipcRenderer.invoke("savePages", id, pages),
   loadPages: (id) => ipcRenderer.invoke("loadPages", id),
   translate: (req) => ipcRenderer.invoke("translate", req),
+  cachedTranslations: (documentId, settings) =>
+    ipcRenderer.invoke("cachedTranslations", documentId, settings),
   chat: (req) => ipcRenderer.invoke("chat", req),
   cancel: (id) => ipcRenderer.invoke("cancel", id),
   onStream: (fn) => {
@@ -21,9 +31,12 @@ const api: FolioAPI = {
   listNotes: (id) => ipcRenderer.invoke("listNotes", id),
   saveNote: (note) => ipcRenderer.invoke("saveNote", note),
   removeNote: (id) => ipcRenderer.invoke("removeNote", id),
-  loadMessages: (id) => ipcRenderer.invoke("loadMessages", id),
-  saveMessages: (id, messages) =>
-    ipcRenderer.invoke("saveMessages", id, messages),
+  listChatSessions: (id) => ipcRenderer.invoke("listChatSessions", id),
+  createChatSession: (id) => ipcRenderer.invoke("createChatSession", id),
+  loadMessages: (id, sessionId) =>
+    ipcRenderer.invoke("loadMessages", id, sessionId),
+  saveMessages: (id, messages, sessionId) =>
+    ipcRenderer.invoke("saveMessages", id, messages, sessionId),
   getSettings: () => ipcRenderer.invoke("getSettings"),
   saveSettings: (settings) => ipcRenderer.invoke("saveSettings", settings),
   getAuth: () => ipcRenderer.invoke("getAuth"),
