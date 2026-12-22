@@ -23,6 +23,7 @@ export async function extractPage(
     id,
     number,
     content.items.filter((item): item is TextItem => "str" in item),
-    page.getViewport({ scale: 1 }).width,
+    page.view[2] - page.view[0],
+    page.view[3] - page.view[1],
   );
 }

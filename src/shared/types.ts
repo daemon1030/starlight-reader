@@ -14,7 +14,9 @@ export interface PageData {
   page: number;
   sentences: Sentence[];
   text: string;
+  extractionVersion?: number;
 }
+export const PAGE_EXTRACTION_VERSION = 3;
 export interface Paper {
   id: string;
   title: string;
