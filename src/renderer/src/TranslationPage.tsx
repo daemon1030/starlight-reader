@@ -114,6 +114,8 @@ export function TranslationPage({
               <div
                 id={`s-${sentence.id}`}
                 className={`translated-sentence ${hover === sentence.id ? "hovered" : ""}`}
+                title={sentence.originalText}
+                data-sentence-id={sentence.id}
                 onMouseEnter={() => onHover(sentence.id)}
                 onMouseLeave={() => onHover("")}
                 onClick={() => onSentence(sentence, number)}

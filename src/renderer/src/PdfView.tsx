@@ -249,6 +249,7 @@ function PdfPage({
             r.boxes.map((b, i) => (
               <div
                 key={`${s.id}-${i}`}
+                data-sentence-id={s.id}
                 className={`pdf-highlight ${s.id === hover ? "active" : ""}`}
                 style={{
                   ...rect(b),

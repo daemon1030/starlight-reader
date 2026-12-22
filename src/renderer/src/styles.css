@@ -1788,7 +1788,9 @@ select:focus-visible {
 .translated-sentence:has(.academic-block), .translated-sentence:has(.academic-original) { display: block; }
 .academic-block { display: block; margin: 0 0 18px; line-height: 1.85; }
 .academic-content p { margin: 0 0 10px; }
-.academic-heading { font-weight: 700; font-size: 1.12em; }
+.translated-sentence:has(.academic-heading) { display: flex; flex-direction: column; }
+.academic-heading { font-weight: 700; font-size: 1.12em; margin: 28px 0 0; }
+.academic-heading .academic-content p { margin: 0; }
 .academic-caption { font-size: .9em; color: var(--muted); }
 .academic-content { overflow-x: auto; }
 .academic-content .katex-display .katex-html:has(> .tag) {

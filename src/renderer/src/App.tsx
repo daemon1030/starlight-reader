@@ -47,7 +47,7 @@ import { TranslationPage, TranslationActions } from "./TranslationPage";
 import { visiblePage, scrollToPage, scrollWithin } from "./readerScroll";
 import { LibraryPanel } from "./LibraryPanel";
 import { LibraryFolderList, LibraryOpenDialog } from "./LibraryDialogs";
-import { openPdf, extractPage, renderPageImage, type PDFDocumentProxy } from "./pdf";
+import { openPdf, extractPage, renderPageImage, alignPage, type PDFDocumentProxy } from "./pdf";
 import {
   defaultSettings,
   PAGE_EXTRACTION_VERSION,
@@ -1147,6 +1147,19 @@ export default function App() {
     settings.model,
     settings.glossary,
   ]);
+  useEffect(() => {
+    if(!doc) return;
+    let cancelled=false;
+    for(const entry of Object.values(pages)) {
+      if(!entry.layoutVersion || entry.alignmentVersion===1) continue;
+      void alignPage(doc,entry).then(aligned=>{
+        if(cancelled || pagesRef.current[entry.page]!==entry) return;
+        const next={...pagesRef.current,[entry.page]:aligned};
+        pagesRef.current=next;setPages(next);
+      }).catch(error=>{if(!cancelled)report(error);});
+    }
+    return ()=>{cancelled=true;};
+  },[doc,pages]);
   // Scrolling changes the next translation target, never an in-flight request.
   useEffect(() => {
     if (!activeRequests.current.size) setTranslationPage(page);

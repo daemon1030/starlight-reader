@@ -6,9 +6,23 @@ import type {
   TextItem,
 } from "pdfjs-dist/types/src/display/api";
 import { buildPage } from "./parse";
+import { alignSentences } from "./sentenceAlignment";
+import type { PageData } from "../../shared/types";
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export { pdfjs };
 export type { PDFDocumentProxy, PDFPageProxy };
+const alignmentJobs=new WeakMap<PDFDocumentProxy,WeakMap<PageData,Promise<PageData>>>();
+export function alignPage(doc:PDFDocumentProxy,data:PageData):Promise<PageData> {
+  if(!data.layoutVersion || data.alignmentVersion===1) return Promise.resolve(data);
+  let jobs=alignmentJobs.get(doc);
+  if(!jobs) {jobs=new WeakMap();alignmentJobs.set(doc,jobs);}
+  let job=jobs.get(data);
+  if(!job) {
+    job=doc.getPage(data.page).then(p=>p.getTextContent()).then(content=>alignSentences(data,content.items.filter((item):item is TextItem=>"str" in item)));
+    jobs.set(data,job);
+  }
+  return job;
+}
 export async function openPdf(bytes: Uint8Array) {
   return pdfjs.getDocument({ data: bytes, enableXfa: false }).promise;
 }
