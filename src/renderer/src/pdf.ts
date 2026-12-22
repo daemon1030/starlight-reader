@@ -27,3 +27,18 @@ export async function extractPage(
     page.view[3] - page.view[1],
   );
 }
+export async function renderPageImage(doc: PDFDocumentProxy, number: number) {
+  const page = await doc.getPage(number);
+  const original = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: Math.min(2.6, 1700 / original.width) });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  try {
+    await page.render({ canvas, viewport }).promise;
+    return {
+      pageImage: canvas.toDataURL("image/jpeg", 0.94),
+      pageSize: [page.view[2] - page.view[0], page.view[3] - page.view[1]] as [number, number],
+    };
+  } finally { canvas.width = 0; canvas.height = 0; }
+}

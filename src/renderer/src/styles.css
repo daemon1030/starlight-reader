@@ -1775,6 +1775,45 @@ select:focus-visible {
   font-size: 12px;
   margin-top: 36px;
 }
+.translation-retry {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+.translation-retry .translation-page-action {
+  flex-direction: row;
+  color: var(--muted);
+}
+.translated-sentence { display: inline; }
+.translated-sentence:has(.academic-block), .translated-sentence:has(.academic-original) { display: block; }
+.academic-block { display: block; margin: 0 0 18px; line-height: 1.85; }
+.academic-content p { margin: 0 0 10px; }
+.academic-heading { font-weight: 700; font-size: 1.12em; }
+.academic-caption { font-size: .9em; color: var(--muted); }
+.academic-content { overflow-x: auto; }
+.academic-content .katex-display .katex-html:has(> .tag) {
+  width: max-content;
+  min-width: 100%;
+  padding-right: 3em;
+  box-sizing: border-box;
+}
+.translated-sentence:has(.academic-paragraph), .academic-paragraph, .academic-paragraph .academic-content { display: inline; }
+.academic-paragraph .academic-content { overflow: visible; }
+.academic-content table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: .8em; line-height: 1.5; }
+.academic-content th, .academic-content td { border: 1px solid var(--line); padding: 6px 9px; white-space: nowrap; }
+.academic-content th { background: var(--hover); font-weight: 650; }
+.dialogue-original { border-left: 3px solid var(--line); margin: 0 0 8px; padding: 4px 12px; color: var(--muted); font-size: .88em; white-space: normal; }
+.academic-reference, .academic-code { font-size: .85em; overflow-wrap: anywhere; }
+.academic-original { display: block; margin-bottom: 18px; }
+.original-region { position: relative; width: 100%; overflow: hidden; background: white; }
+.original-region img { position: absolute; max-width: none; height: auto; }
+.source-notice, .original-toggle { color: var(--muted); font-size: 11px; }
+.original-toggle { margin-top: 8px; }
+.original-toggle summary { cursor: pointer; }
+.paper-glossary { margin: 12px 0; font-size: 12px; }
+.paper-glossary summary { cursor: pointer; font-weight: 600; }
+.paper-glossary dl { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; }
+.paper-glossary dt, .paper-glossary dd { margin: 0; }
 
 .panel-width-handle {
   position: absolute;

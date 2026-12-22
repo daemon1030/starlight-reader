@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import {
   BookOpen,
@@ -31,12 +31,14 @@ import {
   Upload,
   Menu,
   Paperclip,
+  RotateCw,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
 import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
+import { normalizeMathMarkdown } from "../../shared/math-markdown";
 import "pdfjs-dist/web/pdf_viewer.css";
 import "./styles.css";
 import starLightIcon from "./assets/starlight.png";
@@ -45,9 +47,10 @@ import { TranslationPage, TranslationActions } from "./TranslationPage";
 import { visiblePage, scrollToPage, scrollWithin } from "./readerScroll";
 import { LibraryPanel } from "./LibraryPanel";
 import { LibraryFolderList, LibraryOpenDialog } from "./LibraryDialogs";
-import { openPdf, extractPage, type PDFDocumentProxy } from "./pdf";
+import { openPdf, extractPage, renderPageImage, type PDFDocumentProxy } from "./pdf";
 import {
   defaultSettings,
+  PAGE_EXTRACTION_VERSION,
   type AuthStatus,
   type ChatSession,
   type Message,
@@ -58,6 +61,7 @@ import {
   type Sentence,
   type Settings,
   type Translation,
+  type TranslationGuide,
 } from "../../shared/types";
 const api = window.folio;
 const paperTabMime = "application/x-folio-paper-tab";
@@ -143,16 +147,18 @@ function Markdown({ text }: { text: string }) {
       remarkPlugins={[remarkMath, remarkGfm]}
       rehypePlugins={[rehypeKatex]}
     >
-      {text}
+      {normalizeMathMarkdown(text)}
     </ReactMarkdown>
   );
 }
 function SettingsDialog({
   onClose,
   onError,
+  paperId,
 }: {
   onClose: () => void;
   onError: (s: string) => void;
+  paperId?: string;
 }) {
   const { settings, setSettings } = usePreferences();
   const [auth, setAuth] = useState<AuthStatus>({ apiKey: false, accounts: [] }),
@@ -160,6 +166,14 @@ function SettingsDialog({
     [models, setModels] = useState<{ id: string; label: string }[]>([]),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
+  const [guide, setGuide] = useState<TranslationGuide | null>(null);
+  useEffect(() => {
+    let stopped = false;
+    if (paperId) void api.getTranslationGuide(paperId, settings.glossary)
+      .then((value) => { if (!stopped) setGuide(value); }).catch(() => {});
+    else setGuide(null);
+    return () => { stopped = true; };
+  }, [paperId, settings.glossary]);
   const update = (patch: Partial<Settings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
@@ -189,7 +203,7 @@ function SettingsDialog({
     setMessage("브라우저에서 로그인 및 구독 사용 권한을 승인하세요.");
     try {
       setAuth(await api.signIn(id));
-      update({ provider: "chatgpt", model: "" });
+      update({ provider: "chatgpt", model: "", chatModel: "" });
       setMessage("ChatGPT 연결 완료");
     } catch (e) {
       setMessage(errorText(e));
@@ -202,7 +216,7 @@ function SettingsDialog({
       await api.saveApiKey(key);
       setKey("");
       setAuth(await api.getAuth());
-      update({ provider: "openai", model: "" });
+      update({ provider: "openai", model: "", chatModel: "" });
     } catch (e) {
       setMessage(errorText(e));
     }
@@ -226,7 +240,7 @@ function SettingsDialog({
             <select
               value={settings.provider}
               onChange={(e) =>
-                update({ provider: e.target.value as Provider, model: "" })
+                update({ provider: e.target.value as Provider, model: "", chatModel: "" })
               }
             >
               <option value="mock">개발용 데모</option>
@@ -259,7 +273,7 @@ function SettingsDialog({
                     a.connected
                       ? api.selectAccount(a.id).then((v) => {
                           setAuth(v);
-                          update({ provider: "chatgpt", model: "" });
+                          update({ provider: "chatgpt", model: "", chatModel: "" });
                         })
                       : signIn(a.id)
                   ).catch((e) => setMessage(errorText(e)))
@@ -297,8 +311,9 @@ function SettingsDialog({
             </div>
           </label>
           <label>
-            AI 모델
+            번역 모델
             <select
+              aria-label="번역 모델"
               value={settings.model}
               onChange={(e) => update({ model: e.target.value })}
             >
@@ -310,12 +325,40 @@ function SettingsDialog({
               ))}
             </select>
           </label>
+          <label>
+            채팅 모델
+            <select
+              aria-label="채팅 모델"
+              value={settings.chatModel ?? settings.model}
+              onChange={(e) => update({ chatModel: e.target.value })}
+            >
+              <option value="">자동 선택</option>
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="hint">
+            번역 모델을 바꿔도 기존 번역은 유지됩니다. 다시 번역할 때 적용됩니다.
+          </p>
           {message && <p className="notice">{message}</p>}
           <p className="hint">
-            실제 AI 서비스를 선택하면 번역 대상 문장과 질문에 포함된 내용이
-            선택한 서비스로 전송됩니다.
+            실제 AI 서비스를 선택하면 논문 문맥, 번역할 페이지 이미지와 문장,
+            질문에 포함된 내용이 선택한 서비스로 전송됩니다.
           </p>
           <h3>읽기 및 번역</h3>
+          {guide && (
+            <details className="paper-glossary">
+              <summary>이 논문의 용어 사전</summary>
+              <p>{guide.summary}</p>
+              <dl>{guide.terms.map((term) => (
+                <Fragment key={term.source}><dt>{term.source}</dt>
+                  <dd>{term.mode === "preserve" ? "원문 유지" : term.korean}</dd></Fragment>
+              ))}</dl>
+            </details>
+          )}
           <label>
             자동 번역 범위
             <select
@@ -329,6 +372,15 @@ function SettingsDialog({
               <option value="all">전체 논문</option>
             </select>
           </label>
+          <label>
+            동시 번역 페이지 수
+            <select aria-label="동시 번역 페이지 수"
+              value={settings.translationConcurrency ?? 3}
+              onChange={(e) => update({ translationConcurrency: Number(e.target.value) })}>
+              {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}페이지{n === 3 ? " (권장)" : ""}</option>)}
+            </select>
+          </label>
+          <p className="hint">용어 사전과 페이지 분석은 저장해 재사용합니다. 여러 페이지를 번역할 때 각 페이지가 완료되는 대로 저장됩니다.</p>
           <label>
             번역 용어 사전
             <textarea
@@ -429,14 +481,23 @@ export default function App() {
     [newSaveFolder, setNewSaveFolder] = useState<string | null>(null),
     [doc, setDoc] = useState<PDFDocumentProxy | null>(null),
     [pages, setPages] = useState<Record<number, PageData>>({}),
+    [savedPageRevision, setSavedPageRevision] = useState(0),
     [page, setPage] = useState(1),
+    [translationPage, setTranslationPage] = useState(1),
     [requestedPage, setRequestedPage] = useState<number | null>(null),
+    [forceTranslation, setForceTranslation] = useState(false),
     [translateAll, setTranslateAll] = useState(false),
+    [forceAll, setForceAll] = useState(false),
     [zoom, setZoom] = useState(1),
     [translations, setTranslations] = useState<Record<number, Translation[]>>(
       {},
     ),
-    [translating, setTranslating] = useState<number | null>(null),
+    [translationProgress, setTranslationProgress] = useState<Record<number, {
+      phase: "guide" | "layout" | "translation";
+      items: Translation[];
+      completed: number;
+      total?: number;
+    }>>({}),
     [translationErrors, setTranslationErrors] = useState<
       Record<number, string>
     >({}),
@@ -504,7 +565,7 @@ export default function App() {
     translationRef = useRef<Record<number, Translation[]>>({}),
     translationKeyRef = useRef(""),
     loadVersion = useRef(0),
-    activeRequest = useRef<string | null>(null),
+    activeRequests = useRef(new Map<number, string>()),
     chatRequest = useRef<string | null>(null),
     chatSessionRef = useRef<string | null>(null),
     chatSessionVersion = useRef(0),
@@ -738,8 +799,6 @@ export default function App() {
     chatEnd.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [messages.length, messages.at(-1)?.content]);
   useEffect(() => {
-    translationRef.current = {};
-    setTranslations({});
     translationErrorRef.current = {};
     setTranslationErrors({});
   }, [settings.provider, settings.model, settings.glossary]);
@@ -873,8 +932,7 @@ export default function App() {
     rememberTab();
     stopChat();
     const view = tabViews.current.get(p.id);
-    const currentSettings = settingsRef.current;
-    const cacheKey = `${p.id}:${JSON.stringify([currentSettings.provider, currentSettings.model, currentSettings.glossary])}`;
+    const cacheKey = p.id;
     const restoredTranslations =
       view?.translationKey === cacheKey ? view.translations : {};
     const initialPage = view?.page ?? p.lastPage ?? 1;
@@ -892,7 +950,9 @@ export default function App() {
     initialPageRef.current = initialPage;
     setZoom(view?.zoom ?? 1);
     setRequestedPage(view?.requestedPage ?? null);
+    setForceTranslation(false);
     setTranslateAll(view?.translateAll ?? false);
+    setForceAll(false);
     setQuestion(view?.question ?? "");
     setQuestionPage(view?.questionPage ?? null);
     setChatOpen(view?.chatOpen ?? false);
@@ -938,7 +998,9 @@ export default function App() {
       setNotes(savedNotes);
       setChatSessions(savedSessions);
       activateChatSession(selectedSession?.id ?? null, savedMessages);
-      const cache = Object.fromEntries(saved.map((item) => [item.page, item]));
+      const cache = Object.fromEntries(saved
+        .filter((item) => item.extractionVersion === PAGE_EXTRACTION_VERSION)
+        .map((item) => [item.page, item]));
       setPages(cache);
       pagesRef.current = cache;
       void api
@@ -962,10 +1024,13 @@ export default function App() {
           data[n] = await extractPage(pdf, p.id, n);
           if (v !== loadVersion.current) return;
           setPages((old) => ({ ...old, [n]: data[n] }));
-          if (n === initial || Object.keys(data).length % 8 === 0)
+          if (n === initial || Object.keys(data).length % 8 === 0) {
             await api.savePages(p.id, Object.values(data));
+            if (v === loadVersion.current) setSavedPageRevision((value) => value + 1);
+          }
         }
         await api.savePages(p.id, Object.values(data));
+        if (v === loadVersion.current) setSavedPageRevision((value) => value + 1);
       })().catch((e) => {
         if (v === loadVersion.current) report(e);
       });
@@ -1082,9 +1147,13 @@ export default function App() {
     settings.model,
     settings.glossary,
   ]);
+  // Scrolling changes the next translation target, never an in-flight request.
+  useEffect(() => {
+    if (!activeRequests.current.size) setTranslationPage(page);
+  }, [page]);
   useEffect(() => {
     if (!paper || !doc) return;
-    const key = `${paper.id}:${settingsKey}`;
+    const key = paper.id;
     translationKeyRef.current = key;
     let cancelled = false;
     void api
@@ -1099,7 +1168,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [paper?.id, doc, settingsKey]);
+  }, [paper?.id, doc, settingsKey, savedPageRevision]);
   useEffect(() => {
     if (
       !paper ||
@@ -1109,20 +1178,21 @@ export default function App() {
     )
       return;
     let stopped = false;
-    let ownRequest: string | null = null;
+    const ownRequests = new Map<number, string>();
+    const subscriptions = new Set<() => void>();
     const automatic =
       !translateAll && settings.mode === "current"
-        ? [page]
+        ? [translationPage]
         : !translateAll && settings.mode === "smart"
-          ? [page, page + 1, page + 2]
-          : [page, ...Array.from({ length: doc.numPages }, (_, i) => i + 1)];
+          ? [translationPage, translationPage + 1, translationPage + 2]
+          : [translationPage, ...Array.from({ length: doc.numPages }, (_, i) => i + 1)];
     const targets = [
       ...new Set([
         ...(requestedPage ? [requestedPage] : []),
         ...(settings.autoTranslate || translateAll ? automatic : []),
       ]),
     ].filter((n) => n >= 1 && n <= doc.numPages);
-    const key = `${paper.id}:${settingsKey}`;
+    const key = paper.id;
     if (translationKeyRef.current !== key) {
       translationKeyRef.current = key;
       translationRef.current = {};
@@ -1131,60 +1201,98 @@ export default function App() {
     const timer = setTimeout(
       () =>
         void (async () => {
-          for (const number of targets) {
-            if (stopped) return;
-            const manual = number === requestedPage;
-            let entry = pagesRef.current[number];
-            while (!entry && !stopped) {
-              await new Promise((resolve) => setTimeout(resolve, 100));
-              entry = pagesRef.current[number];
-            }
-            if (stopped || !entry) return;
-            if (
-              !entry.sentences.length ||
-              translationRef.current[number] ||
-              (!manual && translationErrorRef.current[number])
-            ) {
-              if (manual) {
-                setRequestedPage(null);
-                return;
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < targets.length && !stopped) {
+              const number = targets[cursor++];
+              if (stopped) return;
+              const manual = number === requestedPage;
+              let entry = pagesRef.current[number];
+              while (!entry && !stopped) {
+                await new Promise((resolve) => setTimeout(resolve, 100));
+                entry = pagesRef.current[number];
               }
-              continue;
-            }
-            const requestId = uid();
-            ownRequest = requestId;
-            activeRequest.current = requestId;
-            setTranslating(number);
-            try {
-              const result = await api.translate({
-                requestId,
-                paper,
-                page: entry,
-                previous: pagesRef.current[number - 1]?.text.slice(-1800) || "",
-                next: pagesRef.current[number + 1]?.text.slice(0, 1800) || "",
-                abstract: pagesRef.current[1]?.text.slice(0, 3000) || "",
-                settings,
+              if (stopped || !entry) return;
+              if (
+                !entry.sentences.length ||
+                (translationRef.current[number] && !(forceAll || (manual && forceTranslation))) ||
+                (!manual && translationErrorRef.current[number])
+              ) {
+                continue;
+              }
+              const requestId = uid();
+              ownRequests.set(number, requestId);
+              activeRequests.current.set(number, requestId);
+              let reviewedEntry = entry;
+              const oldTranslations = translationRef.current[number];
+              const applyPage = (value: PageData) => {
+                pagesRef.current = { ...pagesRef.current, [number]: value };
+                setPages(pagesRef.current);
+              };
+              let canShowNew = true;
+              const partial = new Map<string, Translation>();
+              const initialProgress = { phase: "layout" as const, items: oldTranslations ?? [], completed: 0, total: entry.sentences.length };
+              setTranslationProgress((current) => ({ ...current, [number]: initialProgress }));
+              const unsubscribeTranslation = api.onTranslation((event) => {
+                if (stopped || event.requestId !== requestId) return;
+                if (event.phase) setTranslationProgress((current) => ({ ...current, [number]: { ...(current[number] ?? initialProgress), phase: event.phase! } }));
+                if (event.page) {
+                  reviewedEntry = event.page;
+                  canShowNew = !oldTranslations?.length || entry.sentences.map((s) => s.id).join() === reviewedEntry.sentences.map((s) => s.id).join();
+                  if (canShowNew) applyPage(reviewedEntry);
+                }
+                if (!event.sentence) return;
+                partial.set(event.sentence.id, event.sentence);
+                const merged = new Map((translationRef.current[number] ?? []).map((item) => [item.id, item]));
+                if (canShowNew) for (const [id, item] of partial) merged.set(id, item);
+                setTranslationProgress((current) => ({ ...current, [number]: { phase: "translation", items: [...merged.values()], completed: partial.size, total: reviewedEntry.sentences.length } }));
               });
-              if (!stopped) {
-                const next = { ...translationRef.current, [number]: result };
-                translationRef.current = next;
-                setTranslations(next);
-                setPageTranslationError(number);
+              subscriptions.add(unsubscribeTranslation);
+              try {
+                const image = settings.provider !== "mock" && !entry.layoutVersion
+                  ? await renderPageImage(doc, number) : {};
+                if (stopped) return;
+                const result = await api.translate({
+                  requestId,
+                  paper,
+                  page: entry,
+                  previous: pagesRef.current[number - 1]?.text.slice(-1800) || "",
+                  next: pagesRef.current[number + 1]?.text.slice(0, 1800) || "",
+                  abstract: pagesRef.current[1]?.text.slice(0, 3000) || "",
+                  settings,
+                  force: forceAll || (manual && forceTranslation),
+                  ...image,
+                });
+                if (!stopped) {
+                  applyPage(reviewedEntry);
+                  const next = { ...translationRef.current, [number]: result };
+                  translationRef.current = next;
+                  setTranslations(next);
+                  setPageTranslationError(number);
+                  setSavedPageRevision((value) => value + 1);
+                }
+              } catch (error) {
+                if (!stopped) setPageTranslationError(number, errorText(error));
+              } finally {
+                unsubscribeTranslation();
+                subscriptions.delete(unsubscribeTranslation);
+                if (!stopped) setTranslationProgress((current) => {
+                  const next = { ...current }; delete next[number]; return next;
+                });
+                if (activeRequests.current.get(number) === requestId) {
+                  activeRequests.current.delete(number);
+                }
+                ownRequests.delete(number);
               }
-            } catch (error) {
-              if (!stopped) setPageTranslationError(number, errorText(error));
-              if (!manual) break;
-            } finally {
-              if (activeRequest.current === requestId) {
-                activeRequest.current = null;
-                setTranslating(null);
-              }
-              ownRequest = null;
             }
-            if (manual && !stopped) {
-              setRequestedPage(null);
-              return;
-            }
+          };
+          const concurrency = Math.max(1, Math.min(4, Math.floor(settings.translationConcurrency ?? 3) || 3));
+          await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
+          if (!stopped) {
+            setRequestedPage(null);
+            setForceTranslation(false);
+            setForceAll(false);
+            setTranslationPage(pageRef.current);
           }
           if (translateAll && !stopped) setTranslateAll(false);
         })(),
@@ -1193,33 +1301,40 @@ export default function App() {
     return () => {
       stopped = true;
       clearTimeout(timer);
-      if (ownRequest && activeRequest.current === ownRequest) {
-        void api.cancel(ownRequest);
-        activeRequest.current = null;
-        setTranslating(null);
+      for (const unsubscribe of subscriptions) unsubscribe();
+      setTranslationProgress({});
+      for (const [number, requestId] of ownRequests) {
+        void api.cancel(requestId);
+        if (activeRequests.current.get(number) === requestId) activeRequests.current.delete(number);
       }
     };
   }, [
     paper?.id,
     doc?.numPages,
-    page,
+    translationPage,
     settingsKey,
     settings.mode,
     settings.autoTranslate,
+    settings.translationConcurrency,
     chatBusy,
     requestedPage,
+    forceTranslation,
     translateAll,
+    forceAll,
     retry,
   ]);
   function translateNow(number: number) {
     setPageTranslationError(number);
+    setForceTranslation(Boolean(translationRef.current[number]?.length));
     setRequestedPage(number);
     setRetry((value) => value + 1);
   }
-  function startAllPages(number: number) {
+  function startAllPages(number: number, force = false) {
     translationErrorRef.current = {};
     setTranslationErrors({});
     setTranslateAll(true);
+    setForceAll(force);
+    setForceTranslation(false);
     setRequestedPage(number);
     setRetry((value) => value + 1);
   }
@@ -1286,7 +1401,7 @@ export default function App() {
       await api.saveMessages(documentId, next, sessionId);
       if (chatRequest.current !== id) return;
       void refreshChatSessions(documentId).catch(report);
-      if (activeRequest.current) await api.cancel(activeRequest.current);
+      await Promise.all([...activeRequests.current.values()].map((requestId) => api.cancel(requestId)));
       if (chatRequest.current !== id) return;
       const context = (
         attachPdf
@@ -1463,7 +1578,7 @@ export default function App() {
   const showTranslationPanel =
     translateAll ||
     requestedPage !== null ||
-    translating !== null ||
+    Object.keys(translationProgress).length > 0 ||
     Object.values(translations).some((result) => result.length > 0) ||
     Object.keys(translationErrors).length > 0;
   useLayoutEffect(() => {
@@ -1488,9 +1603,9 @@ export default function App() {
     if (id === paperRef.current?.id) {
       loadVersion.current++;
       chatSessionVersion.current++;
-      if (activeRequest.current) await api.cancel(activeRequest.current);
+      await Promise.all([...activeRequests.current.values()].map((requestId) => api.cancel(requestId)));
       if (chatRequest.current) await api.cancel(chatRequest.current);
-      activeRequest.current = null;
+      activeRequests.current.clear();
       chatRequest.current = null;
       setChatBusy(false);
       setPaper(null);
@@ -1959,6 +2074,7 @@ export default function App() {
                     onClick={() => {
                       if (translateAll) {
                         setTranslateAll(false);
+                        setForceAll(false);
                         setRequestedPage(null);
                       } else
                         updateSettings({
@@ -1969,6 +2085,11 @@ export default function App() {
                     <Languages size={18} />
                     <span>{translateAll ? "번역 중지" : "자동 번역"}</span>
                   </button>
+                  <IconButton title="모든 페이지 다시 번역"
+                    disabled={translateAll || Object.keys(translationProgress).length > 0}
+                    onClick={() => startAllPages(page, true)}>
+                    <RotateCw size={18} />
+                  </IconButton>
                   <IconButton
                     title="문장 동기화"
                     active={settings.sync}
@@ -2041,8 +2162,11 @@ export default function App() {
                             <TranslationPage
                               number={number}
                               data={pages[number]}
-                              translations={translations[number]}
-                              translating={translating === number}
+                              translations={translationProgress[number]?.items ?? translations[number]}
+                              completed={translationProgress[number]?.completed ?? 0}
+                              progressTotal={translationProgress[number]?.total}
+                              phase={translationProgress[number]?.phase ?? "translation"}
+                              translating={Boolean(translationProgress[number])}
                               error={translationErrors[number]}
                               hover={settings.sync ? hover : ""}
                               onHover={(id) => {
@@ -2502,6 +2626,7 @@ export default function App() {
       )}
       {settingsOpen && (
         <SettingsDialog
+          paperId={paper?.id}
           onClose={() => setSettingsOpen(false)}
           onError={report}
         />

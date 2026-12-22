@@ -1,6 +1,7 @@
 import { Fragment } from "react";
-import { CircleAlert, Languages, Loader2, Play } from "lucide-react";
+import { CircleAlert, Languages, Loader2, Play, RefreshCw } from "lucide-react";
 import type { PageData, Sentence, Translation } from "../../shared/types";
+import { AcademicBlock } from "./AcademicBlock";
 
 interface ActionsProps {
   onTranslate(): void;
@@ -51,6 +52,9 @@ interface Props {
   data?: PageData;
   translations?: Translation[];
   translating: boolean;
+  completed?: number;
+  progressTotal?: number;
+  phase?: "guide" | "layout" | "translation";
   error?: string;
   hover: string;
   onHover(id: string): void;
@@ -63,6 +67,9 @@ export function TranslationPage({
   data,
   translations,
   translating,
+  completed = 0,
+  progressTotal,
+  phase = "translation",
   error,
   hover,
   onHover,
@@ -86,33 +93,37 @@ export function TranslationPage({
           <span>{error}</span>
         </div>
       )}
+      {translated && (
+        <div className="translation-retry">
+          <button className="translation-page-action" disabled={translating}
+            onClick={() => onTranslate(number)} title="선택한 모델로 이 페이지를 다시 번역합니다">
+            <RefreshCw size={14} /> 다시 번역
+          </button>
+        </div>
+      )}
       {translated && data ? (
         data.sentences.map((sentence, i) => {
           const text = translationMap.get(sentence.id);
-          if (!text) return null;
+          if (!text || /^[\s*_`]+$/.test(sentence.originalText)) return null;
           return (
             <Fragment key={sentence.id}>
               {i > 0 &&
               data.sentences[i - 1].paragraphId !== sentence.paragraphId ? (
                 <div className="paragraph-gap" />
               ) : null}
-              <span
+              <div
                 id={`s-${sentence.id}`}
                 className={`translated-sentence ${hover === sentence.id ? "hovered" : ""}`}
                 onMouseEnter={() => onHover(sentence.id)}
                 onMouseLeave={() => onHover("")}
                 onClick={() => onSentence(sentence, number)}
               >
-                {text}{" "}
-              </span>
+                {sentence.kind ? <AcademicBlock sentence={sentence} text={text} data={data} /> : <span>{text}{" "}</span>}
+              </div>
             </Fragment>
           );
         })
-      ) : translating ? (
-        <div className="translation-progress" role="status">
-          <Loader2 size={20} className="spin" /> 번역 중
-        </div>
-      ) : (
+      ) : !translating ? (
         <>
           <TranslationActions
             onTranslate={() => onTranslate(number)}
@@ -125,6 +136,12 @@ export function TranslationPage({
             </p>
           )}
         </>
+      ) : null}
+      {translating && (
+        <div className="translation-progress" role="status">
+          <Loader2 size={20} className="spin" /> {phase === "guide" ? "논문 용어 정리 중" : phase === "layout" ? "페이지 구조 확인 중" : "번역 중"}
+          {data && phase === "translation" && ` (${completed}/${progressTotal ?? data.sentences.length}문장)`}
+        </div>
       )}
     </section>
   );
