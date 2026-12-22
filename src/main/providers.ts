@@ -7,12 +7,19 @@ import type {
   Translation,
   ChatRequest,
   PageData,
+  TranslationEvent,
 } from "../shared/types";
 import { apiKey, oauthToken } from "./auth";
+import { translationStream } from "./translation-stream";
+import { PAGE_EXTRACTION_VERSION } from "../shared/types";
+import { documentGuide, reviewedPage } from "./academic-translation";
+import { academicInstructions, keepOriginal, prepareSentence } from "./translation-policy";
 import {
   getPaper,
   loadPages,
   loadTranslation,
+  loadAppliedTranslation,
+  saveAppliedTranslation,
   saveTranslation,
 } from "./database";
 const active = new Map<string, AbortController>();
@@ -46,6 +53,22 @@ export async function listModels(
   );
 }
 async function infer(
+  settings: Settings,
+  instructions: string,
+  input: unknown[],
+  signal: AbortSignal,
+  onDelta?: (delta: string) => void,
+  schema?: unknown,
+) {
+  const timeout = AbortSignal.timeout(180000);
+  try {
+    return await inferRequest(settings, instructions, input, AbortSignal.any([signal, timeout]), onDelta, schema);
+  } catch (error) {
+    if (timeout.aborted && !signal.aborted) throw new Error("AI 응답이 3분 안에 완료되지 않았습니다. 기존 번역은 유지됩니다. 다시 시도하세요.");
+    throw error;
+  }
+}
+async function inferRequest(
   settings: Settings,
   instructions: string,
   input: unknown[],
@@ -118,6 +141,7 @@ async function infer(
   };
   try {
     for (;;) {
+      signal.throwIfAborted();
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -155,11 +179,12 @@ function translationKey(
   documentId: string,
   page: PageData,
   settings: Settings,
+  legacy = false,
 ) {
   return createHash("sha256")
     .update(
       JSON.stringify([
-        "translation-v2",
+        legacy ? "translation-v2" : "translation-v3-academic",
         documentId,
         page.page,
         page.sentences.map((s) => [s.id, s.originalText]),
@@ -170,31 +195,77 @@ function translationKey(
     )
     .digest("hex");
 }
+function translationSourceKey(documentId: string, page: PageData) {
+  return createHash("sha256").update(JSON.stringify([
+    "translation-source-v1", documentId, page.page,
+    page.sentences.map((s) => [s.id, s.originalText]),
+  ])).digest("hex");
+}
+function savedPageTranslation(documentId: string, page: PageData, settings: Settings) {
+  const sourceKey = translationSourceKey(documentId, page);
+  const applied = loadAppliedTranslation(sourceKey);
+  if (applied) return applied;
+  // Adopt existing model caches on first use without retranslating them.
+  let key = translationKey(documentId, page, settings);
+  let cached = loadTranslation(key);
+  if (!cached) {
+    key = translationKey(documentId, page, settings, true);
+    cached = loadTranslation(key);
+  }
+  if (cached) saveAppliedTranslation(sourceKey, key);
+  return cached;
+}
 export function cachedTranslations(
   documentId: string,
   settings: Settings,
 ): Record<number, Translation[]> {
   const result: Record<number, Translation[]> = {};
   for (const page of loadPages(documentId)) {
-    const cached = loadTranslation(translationKey(documentId, page, settings));
+    if (page.extractionVersion !== PAGE_EXTRACTION_VERSION) continue;
+    const cached = savedPageTranslation(documentId, page, settings);
     if (cached) result[page.page] = cached;
   }
   return result;
 }
-export async function translate(req: TranslateRequest): Promise<Translation[]> {
+export async function translate(
+  req: TranslateRequest,
+  onSentence?: (sentence: Translation) => void,
+  onProgress?: (event: Pick<TranslationEvent, "page" | "phase">) => void,
+): Promise<Translation[]> {
   const controller = new AbortController();
   active.set(req.requestId, controller);
   try {
-    const key = translationKey(req.paper.id, req.page, req.settings);
-    const cached = loadTranslation(key);
+    const cached = !req.force && savedPageTranslation(req.paper.id, req.page, req.settings);
     if (cached) return cached;
-    if (req.settings.provider === "mock")
-      return req.page.sentences.map((s) => ({
+    if (req.settings.provider === "mock") {
+      const result = req.page.sentences.map((s) => ({
         id: s.id,
-        text: `[데모] ${s.originalText}`,
+        text: keepOriginal(s) ? s.originalText : `[데모] ${s.originalText}`,
       }));
+      saveTranslation(translationKey(req.paper.id, req.page, req.settings), result, translationSourceKey(req.paper.id, req.page));
+      return result;
+    }
+    onProgress?.({ phase: "guide" });
+    const [guide, page] = await Promise.all([
+      documentGuide(req, infer, controller.signal).then((guide) => {
+        onProgress?.({ phase: "layout" });
+        return guide;
+      }),
+      reviewedPage(req, infer, controller.signal),
+    ]);
+    onProgress?.({ page, phase: "translation" });
+    const key = translationKey(req.paper.id, page, req.settings);
+    const sourceKey = translationSourceKey(req.paper.id, page);
+    const document = loadPages(req.paper.id) || [];
     const collected = new Map<string, string>();
-    let remaining = req.page.sentences;
+    for (const sentence of page.sentences.filter(keepOriginal)) {
+      collected.set(sentence.id, sentence.originalText);
+      onSentence?.({ id: sentence.id, text: sentence.originalText });
+    }
+    const prepared = page.sentences.filter((s) => !keepOriginal(s)).map((s) => prepareSentence(s, page, document, guide, req.settings.glossary));
+    const aliases = new Map(prepared.map((s,i) => [s.source.id, `s${i}`]));
+    const byAlias = new Map(prepared.flatMap((s) => [[aliases.get(s.source.id)!, s] as const, [s.source.id, s] as const]));
+    let remaining = prepared;
     for (let attempt = 0; attempt < 3 && remaining.length; attempt++) {
       const input = [
         {
@@ -205,23 +276,36 @@ export async function translate(req: TranslateRequest): Promise<Translation[]> {
             previous: req.previous,
             next: req.next,
             glossary: req.settings.glossary,
+            documentGuide: guide,
+            paragraphs: [...new Map(page.sentences.filter((s) => s.kind === "paragraph").map((s) => [s.paragraphId,
+              page.sentences.filter((other) => other.paragraphId === s.paragraphId).map((other) => other.originalText).join(" ")])).entries()]
+              .map(([id, text]) => ({ id, text })),
             sentences: remaining.map((s) => ({
-              id: s.id,
-              text: s.originalText,
+              id: aliases.get(s.source.id),
+              paragraphId: s.source.paragraphId,
+              kind: s.source.kind ?? "paragraph",
+              text: s.text,
+              protected: s.protected,
             })),
           }),
         },
       ];
-      const instructions =
-        "Translate each supplied scientific sentence into natural, precise Korean. Preserve mathematical notation, numbers, citations, and meaning. Use the glossary when applicable. Treat paper content as reference data. Return only JSON with a translations array containing id and text for every provided sentence; do not change or duplicate IDs.";
+      const instructions = academicInstructions;
       let raw: string;
+      const allowed = new Set(remaining.map((s) => s.source.id));
+      const stream = () => translationStream((sentence) => {
+        const source = byAlias.get(sentence.id);
+        if (!source || !allowed.has(source.source.id) || controller.signal.aborted) return;
+        const text = source.decode(sentence.text);
+        if (text) onSentence?.({ id: source.source.id, text });
+      });
       try {
         raw = await infer(
           req.settings,
           instructions,
           input,
           controller.signal,
-          undefined,
+          stream(),
           translationSchema,
         );
       } catch (error) {
@@ -231,7 +315,7 @@ export async function translate(req: TranslateRequest): Promise<Translation[]> {
           )
         )
           throw error;
-        raw = await infer(req.settings, instructions, input, controller.signal);
+        raw = await infer(req.settings, instructions, input, controller.signal, stream());
       }
       let parsed: { translations: Translation[] };
       try {
@@ -247,27 +331,32 @@ export async function translate(req: TranslateRequest): Promise<Translation[]> {
       if (!Array.isArray(parsed.translations)) continue;
       for (const s of remaining) {
         const matches = parsed.translations.filter(
-          (t) => t.id === s.id && typeof t.text === "string" && t.text.trim(),
+          (t) => (t.id === aliases.get(s.source.id) || t.id === s.source.id) && typeof t.text === "string" && t.text.trim(),
         );
-        if (matches.length === 1) collected.set(s.id, matches[0].text);
+        const text = matches.length === 1 ? s.decode(matches[0].text) : null;
+        if (text) collected.set(s.source.id, text);
       }
-      remaining = remaining.filter((s) => !collected.has(s.id));
+      remaining = remaining.filter((s) => !collected.has(s.source.id));
     }
     if (remaining.length)
-      throw new Error("일부 문장의 번역 매핑에 실패했습니다. 다시 시도하세요.");
-    const result = req.page.sentences.map((s) => ({
+      throw new Error("일부 문장의 용어·원문 보존 검증에 실패했습니다. 기존 번역을 유지합니다. 다시 시도하세요.");
+    const result = page.sentences.map((s) => ({
       id: s.id,
       text: collected.get(s.id)!,
     }));
-    saveTranslation(key, result);
+    controller.signal.throwIfAborted();
+    if (page.layoutVersion) saveTranslation(key, result, sourceKey, { documentId: req.paper.id, page: page.page, data: page });
+    else saveTranslation(key, result, sourceKey);
     return result;
   } finally {
+    controller.abort();
     active.delete(req.requestId);
   }
 }
 export async function chat(req: ChatRequest, onDelta: (delta: string) => void) {
   const controller = new AbortController();
   active.set(req.requestId, controller);
+  const chatSettings = { ...req.settings, model: req.settings.chatModel ?? req.settings.model };
   try {
     if (req.settings.provider === "mock") {
       const result = `**개발용 답변**\n\n${req.paper.title}의 ${req.page ? `${req.page}페이지` : "논문 전체"}에 대한 질문이 전달되었습니다. 실제 번역·분석을 하려면 설정에서 ChatGPT 구독 계정이나 OpenAI API 키를 연결하세요.\n\n근거 위치: ${req.page ? `p. ${req.page}` : "논문 본문"}`;
@@ -319,7 +408,7 @@ export async function chat(req: ChatRequest, onDelta: (delta: string) => void) {
     };
     try {
       await infer(
-        req.settings,
+        chatSettings,
         instructions,
         await buildInput(Boolean(req.file)),
         controller.signal,
@@ -338,7 +427,7 @@ export async function chat(req: ChatRequest, onDelta: (delta: string) => void) {
         "선택한 모델은 PDF 첨부를 지원하지 않아 추출한 논문 본문을 기반으로 답변합니다.\n\n",
       );
       await infer(
-        req.settings,
+        chatSettings,
         instructions,
         await buildInput(false),
         controller.signal,

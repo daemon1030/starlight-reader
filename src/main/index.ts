@@ -125,8 +125,14 @@ app.whenReady().then(async () => {
     db.savePages(id, pages),
   );
   register("loadPages", db.loadPages);
-  register("translate", (req: TranslateRequest) => ai.translate(req));
+  register("translate", (req: TranslateRequest) =>
+    ai.translate(req, (sentence) =>
+      window?.webContents.send("translation", { requestId: req.requestId, sentence }),
+      (event) => window?.webContents.send("translation", { requestId: req.requestId, ...event }),
+    ),
+  );
   register("cachedTranslations", ai.cachedTranslations);
+  register("getTranslationGuide", db.loadTranslationGuide);
   register("chat", async (req: ChatRequest) => {
     try {
       await ai.chat(req, (delta) =>

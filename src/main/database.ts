@@ -12,8 +12,10 @@ import type {
   ChatSession,
   Settings,
   Translation,
+  TranslationGuide,
 } from "../shared/types";
-import { defaultSettings } from "../shared/types";
+import { defaultSettings, PAGE_LAYOUT_VERSION } from "../shared/types";
+import { layoutKey, guideKey } from "./content-key";
 
 let db: DatabaseSync;
 export function openDatabase() {
@@ -21,6 +23,9 @@ export function openDatabase() {
   db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS papers (id TEXT PRIMARY KEY, title TEXT NOT NULL, path TEXT NOT NULL, folder TEXT NOT NULL DEFAULT '', pages INTEGER NOT NULL DEFAULT 0, lastPage INTEGER NOT NULL DEFAULT 1, updatedAt INTEGER NOT NULL, saved INTEGER NOT NULL DEFAULT 1);
   CREATE TABLE IF NOT EXISTS pages (documentId TEXT PRIMARY KEY, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS translations (key TEXT PRIMARY KEY, data TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS applied_translations (sourceKey TEXT PRIMARY KEY, translationKey TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS translation_guides (key TEXT PRIMARY KEY, documentId TEXT NOT NULL, data TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS page_layouts (documentId TEXT NOT NULL, page INTEGER NOT NULL, rawKey TEXT NOT NULL, data TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(documentId,page));
   CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, documentId TEXT NOT NULL, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS messages (documentId TEXT PRIMARY KEY, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS chat_sessions (id TEXT PRIMARY KEY, documentId TEXT NOT NULL, title TEXT NOT NULL, updatedAt INTEGER NOT NULL, data TEXT NOT NULL);
@@ -257,6 +262,8 @@ export function removePaper(id: string) {
   try {
     db.prepare("DELETE FROM papers WHERE id=?").run(id);
     db.prepare("DELETE FROM pages WHERE documentId=?").run(id);
+    db.prepare("DELETE FROM translation_guides WHERE documentId=?").run(id);
+    db.prepare("DELETE FROM page_layouts WHERE documentId=?").run(id);
     db.prepare("DELETE FROM notes WHERE documentId=?").run(id);
     db.prepare("DELETE FROM messages WHERE documentId=?").run(id);
     db.prepare("DELETE FROM chat_sessions WHERE documentId=?").run(id);
@@ -285,19 +292,55 @@ export const savePages = (id: string, data: PageData[]) => {
     JSON.stringify(data),
   );
 };
-export const loadPages = (id: string) =>
-  readJSON<PageData[]>("SELECT data FROM pages WHERE documentId=?", id, []);
+export const loadPages = (id: string) => {
+  const pages = readJSON<PageData[]>("SELECT data FROM pages WHERE documentId=?", id, []);
+  return pages.map((page) => {
+    const layout = loadPageLayout(id, page.page);
+    return layout?.applied && layout.page.layoutVersion === PAGE_LAYOUT_VERSION &&
+      (page.layoutVersion === PAGE_LAYOUT_VERSION || layout.rawKey === layoutKey(id, page))
+      ? layout.page : page;
+  });
+};
+export function loadPageLayout(documentId: string, page: number) {
+  const row = db.prepare("SELECT rawKey,data,applied FROM page_layouts WHERE documentId=? AND page=?").get(documentId, page);
+  return row ? { rawKey: String(row.rawKey), page: JSON.parse(String(row.data)) as PageData, applied: Boolean(row.applied) } : null;
+}
+export function savePageLayout(documentId: string, rawKey: string, page: PageData) {
+  db.prepare("INSERT OR REPLACE INTO page_layouts VALUES (?,?,?,?,0)").run(documentId, page.page, rawKey, JSON.stringify(page));
+}
+export function loadTranslationGuide(documentId: string, glossary: string): TranslationGuide | null {
+  return readJSON<TranslationGuide | null>("SELECT data FROM translation_guides WHERE key=?", guideKey(documentId, glossary), null);
+}
+export function saveTranslationGuide(documentId: string, glossary: string, guide: TranslationGuide) {
+  db.prepare("INSERT OR REPLACE INTO translation_guides VALUES (?,?,?)").run(guideKey(documentId, glossary), documentId, JSON.stringify(guide));
+}
 export const loadTranslation = (key: string) =>
   readJSON<Translation[] | null>(
     "SELECT data FROM translations WHERE key=?",
     key,
     null,
   );
-export const saveTranslation = (key: string, data: Translation[]) => {
-  db.prepare("INSERT OR REPLACE INTO translations VALUES (?,?)").run(
-    key,
-    JSON.stringify(data),
+export const loadAppliedTranslation = (sourceKey: string) =>
+  readJSON<Translation[] | null>(
+    "SELECT t.data FROM applied_translations a JOIN translations t ON t.key=a.translationKey WHERE a.sourceKey=?",
+    sourceKey,
+    null,
   );
+export const saveAppliedTranslation = (sourceKey: string, translationKey: string) => {
+  db.prepare("INSERT OR REPLACE INTO applied_translations VALUES (?,?)").run(sourceKey, translationKey);
+};
+export const saveTranslation = (key: string, data: Translation[], sourceKey?: string, layout?: { documentId: string; page: number; data?: PageData }) => {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare("INSERT OR REPLACE INTO translations VALUES (?,?)").run(key, JSON.stringify(data));
+    if (sourceKey) saveAppliedTranslation(sourceKey, key);
+    if (layout?.data) db.prepare("UPDATE page_layouts SET data=?,applied=1 WHERE documentId=? AND page=?").run(JSON.stringify(layout.data), layout.documentId, layout.page);
+    else if (layout) db.prepare("UPDATE page_layouts SET applied=1 WHERE documentId=? AND page=?").run(layout.documentId, layout.page);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 };
 export const listNotes = (id: string): Note[] =>
   db
@@ -368,14 +411,18 @@ export function saveMessages(
     "UPDATE chat_sessions SET title=?, updatedAt=?, data=? WHERE documentId=? AND id=?",
   ).run(title, Date.now(), JSON.stringify(data), documentId, id);
 }
-export const getSettings = () => ({
-  ...defaultSettings,
-  ...readJSON<Partial<Settings>>(
+export const getSettings = () => {
+  const saved = readJSON<Partial<Settings>>(
     "SELECT data FROM settings WHERE key=?",
     "settings",
     {},
-  ),
-});
+  );
+  return {
+    ...defaultSettings,
+    ...saved,
+    chatModel: saved.chatModel ?? saved.model ?? defaultSettings.chatModel,
+  };
+};
 export const saveSettings = (settings: Settings) => {
   db.prepare("INSERT OR REPLACE INTO settings VALUES (?,?)").run(
     "settings",

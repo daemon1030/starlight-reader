@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { FolioAPI, StreamEvent } from "../shared/types";
+import type { FolioAPI, StreamEvent, TranslationEvent } from "../shared/types";
 const api: FolioAPI = {
   pickPdf: (folder, saved) => ipcRenderer.invoke("pickPdf", folder, saved),
   importPaths: (paths, folder, saved) =>
@@ -17,6 +17,7 @@ const api: FolioAPI = {
   updatePaper: (id, patch) => ipcRenderer.invoke("updatePaper", id, patch),
   savePages: (id, pages) => ipcRenderer.invoke("savePages", id, pages),
   loadPages: (id) => ipcRenderer.invoke("loadPages", id),
+  getTranslationGuide: (id, glossary) => ipcRenderer.invoke("getTranslationGuide", id, glossary),
   translate: (req) => ipcRenderer.invoke("translate", req),
   cachedTranslations: (documentId, settings) =>
     ipcRenderer.invoke("cachedTranslations", documentId, settings),
@@ -27,6 +28,11 @@ const api: FolioAPI = {
       fn(event);
     ipcRenderer.on("stream", listener);
     return () => ipcRenderer.removeListener("stream", listener);
+  },
+  onTranslation: (fn) => {
+    const listener = (_e: Electron.IpcRendererEvent, event: TranslationEvent) => fn(event);
+    ipcRenderer.on("translation", listener);
+    return () => ipcRenderer.removeListener("translation", listener);
   },
   listNotes: (id) => ipcRenderer.invoke("listNotes", id),
   saveNote: (note) => ipcRenderer.invoke("saveNote", note),
