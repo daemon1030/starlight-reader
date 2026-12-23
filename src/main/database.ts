@@ -14,6 +14,7 @@ import type {
   Translation,
   TranslationGuide,
   VisualResult,
+  PageTranslationTiming,
 } from "../shared/types";
 import { defaultSettings, PAGE_LAYOUT_VERSION } from "../shared/types";
 import { layoutKey, guideKey, visualKey } from "./content-key";
@@ -33,6 +34,7 @@ export function openDatabase() {
   CREATE TABLE IF NOT EXISTS chat_sessions (id TEXT PRIMARY KEY, documentId TEXT NOT NULL, title TEXT NOT NULL, updatedAt INTEGER NOT NULL, data TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS chat_sessions_document ON chat_sessions(documentId, updatedAt);
   CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS translation_timings (documentId TEXT NOT NULL, page INTEGER NOT NULL, startedAt INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(documentId,page));
   CREATE TABLE IF NOT EXISTS folders (path TEXT PRIMARY KEY);`);
   if (
     !db
@@ -266,6 +268,7 @@ export function removePaper(id: string) {
     db.prepare("DELETE FROM pages WHERE documentId=?").run(id);
     db.prepare("DELETE FROM translation_guides WHERE documentId=?").run(id);
     db.prepare("DELETE FROM page_layouts WHERE documentId=?").run(id);
+    db.prepare("DELETE FROM translation_timings WHERE documentId=?").run(id);
     db.prepare("DELETE FROM notes WHERE documentId=?").run(id);
     db.prepare("DELETE FROM messages WHERE documentId=?").run(id);
     db.prepare("DELETE FROM chat_sessions WHERE documentId=?").run(id);
@@ -305,9 +308,24 @@ export const loadPages = (id: string) => {
       const visual = loadVisualResult(visualKey(id,result.page,region));
       if (visual) result=mergeVisualResult(result,visual);
     }
-    return result;
+    const timing=db.prepare("SELECT data FROM translation_timings WHERE documentId=? AND page=?").get(id,page.page);
+    return timing?{...result,translationTiming:JSON.parse(String(timing.data)) as PageTranslationTiming}:result;
   });
 };
+export function savePageTiming(documentId: string, page: number, timing: PageTranslationTiming) {
+  if (!Number.isInteger(page) || page < 1 || !timing ||
+      !Number.isSafeInteger(timing.startedAt) || timing.startedAt < 0 ||
+      !Number.isFinite(timing.totalMs) || timing.totalMs < 0 ||
+      (timing.bodyMs !== undefined && (!Number.isFinite(timing.bodyMs) || timing.bodyMs < 0 || timing.bodyMs > timing.totalMs)) ||
+      typeof timing.bodyCached !== "boolean" || !["completed","partial","failed"].includes(timing.status) ||
+      !["mock","openai","chatgpt"].includes(timing.provider) || typeof timing.model !== "string") {
+    throw new Error("페이지 처리 시간 정보가 올바르지 않습니다.");
+  }
+  if (!db.prepare("SELECT id FROM papers WHERE id=?").get(documentId)) return;
+  db.prepare(`INSERT INTO translation_timings VALUES (?,?,?,?)
+    ON CONFLICT(documentId,page) DO UPDATE SET startedAt=excluded.startedAt,data=excluded.data
+    WHERE excluded.startedAt>=translation_timings.startedAt`).run(documentId,page,timing.startedAt,JSON.stringify(timing));
+}
 export function loadPageLayout(documentId: string, page: number) {
   const row = db.prepare("SELECT rawKey,data,applied FROM page_layouts WHERE documentId=? AND page=?").get(documentId, page);
   return row ? { rawKey: String(row.rawKey), page: JSON.parse(String(row.data)) as PageData, applied: Boolean(row.applied) } : null;

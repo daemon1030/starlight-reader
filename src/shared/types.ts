@@ -39,6 +39,15 @@ export interface TranslationGuide {
   terms: TermRule[];
   preserve: string[];
 }
+export interface PageTranslationTiming {
+  startedAt: number;
+  totalMs: number;
+  bodyMs?: number;
+  bodyCached: boolean;
+  status: "completed" | "partial" | "failed";
+  provider: Provider;
+  model: string;
+}
 export interface PageData {
   page: number;
   sentences: Sentence[];
@@ -53,6 +62,7 @@ export interface PageData {
   visualVersion?: number;
   visualRegions?: VisualRegion[];
   completedVisualRegions?: string[];
+  translationTiming?: PageTranslationTiming;
 }
 export const PAGE_EXTRACTION_VERSION = 3;
 export interface Paper {
@@ -150,6 +160,7 @@ export interface TranslationEvent {
   page?: PageData;
   phase?: "image" | "guide" | "layout" | "translation";
   visualResult?: VisualResult;
+  bodyCached?: boolean;
 }
 export const defaultSettings: Settings = {
   provider: "mock",
@@ -194,6 +205,7 @@ export interface FolioAPI {
     >,
   ): Promise<void>;
   savePages(documentId: string, pages: PageData[]): Promise<void>;
+  savePageTiming(documentId: string, page: number, timing: PageTranslationTiming): Promise<void>;
   loadPages(documentId: string): Promise<PageData[]>;
   getTranslationGuide(documentId: string, glossary: string): Promise<TranslationGuide | null>;
   translate(request: TranslateRequest): Promise<Translation[]>;

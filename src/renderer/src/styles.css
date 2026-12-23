@@ -1802,11 +1802,20 @@ select:focus-visible {
 .translation-progress {
   align-self: center;
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   color: var(--accent);
   font-size: 12px;
   margin-top: 36px;
+}
+.translation-timing {
+  margin-top: 20px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
 }
 .translation-retry {
   display: flex;

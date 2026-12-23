@@ -24,6 +24,7 @@ const api: FolioAPI = {
   readPdf: (id) => ipcRenderer.invoke("readPdf", id),
   updatePaper: (id, patch) => ipcRenderer.invoke("updatePaper", id, patch),
   savePages: (id, pages) => ipcRenderer.invoke("savePages", id, pages),
+  savePageTiming: (id, page, timing) => ipcRenderer.invoke("savePageTiming",id,page,timing),
   loadPages: (id) => ipcRenderer.invoke("loadPages", id),
   getTranslationGuide: (id, glossary) => ipcRenderer.invoke("getTranslationGuide", id, glossary),
   translate: (req) => ipcRenderer.invoke("translate", req),

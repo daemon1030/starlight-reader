@@ -67,12 +67,15 @@ for(const scan of [false,true]) test(scan?"OCRs an image-only scan while preserv
       await expect(pane).toContainText("실험 결과도 바로 표시합니다.");
       await expect(screen.locator('.translated-paper[data-page="2"]')).toContainText("본문을 먼저 번역했습니다.");
       await expect(pane.getByRole("status")).toContainText("표·이미지");
+      await expect(pane.getByRole("status")).toContainText(/본문 \d+\.\d초 완료/);
       await expect(pane.locator(".academic-original img")).toHaveCount(2);
       const calls=await application.evaluate(()=>(globalThis as typeof globalThis & {calls:Array<{visual:boolean;text:string}>}).calls);
       expect(calls[0].visual).toBe(false);
       expect(calls.filter(c=>c.visual).every(c=>!c.text.includes("proposed method"))).toBe(true);
       expect((await screen.evaluate(id=>window.folio.cachedTranslations(id,{provider:"openai",model:"test",autoTranslate:false,sync:true,mode:"smart",theme:"light",glossary:""}),paper.id))[1]).toEqual(expect.arrayContaining([expect.objectContaining({text:"본문을 먼저 번역했습니다."})]));
       await screen.screenshot({path:"test-results/body-before-visuals.png"});
+      // Hold visual responses so the page total must exceed the completed body time.
+      await screen.waitForTimeout(1100);
     }
     await application.evaluate(()=>(globalThis as typeof globalThis & {finishRegions:Array<()=>void>}).finishRegions.forEach(finish=>finish()));
     if(!scan) {
@@ -85,9 +88,23 @@ for(const scan of [false,true]) test(scan?"OCRs an image-only scan while preserv
     if(!scan) await expect(pane.locator(".academic-original img")).toHaveCount(1);
     const completed=(await screen.evaluate(id=>window.folio.loadPages(id),paper.id))[0];
     expect(completed.completedVisualRegions).toHaveLength(scan?1:2);
+    const timing=completed.translationTiming!;
+    expect(timing.status).toBe("completed");
+    await expect(pane.getByLabel("1페이지 처리 시간")).toContainText("총");
+    if(!scan) {
+      expect(timing.totalMs).toBeGreaterThan(1000);
+      expect(timing.bodyMs).toBeGreaterThan(0);
+      expect(timing.bodyMs).toBeLessThan(timing.totalMs);
+      expect(timing.bodyCached).toBe(false);
+    } else expect(timing.bodyMs).toBeUndefined();
     const before=await application.evaluate(()=>(globalThis as typeof globalThis & {calls:unknown[]}).calls.length);
     await screen.reload();
     await expect(pane).toContainText("정확도 라벨");
+    await expect(pane.getByLabel("1페이지 처리 시간")).toContainText("전체 완료");
+    expect((await screen.evaluate(id=>window.folio.loadPages(id),paper.id))[0].translationTiming).toEqual(timing);
+    await screen.evaluate(async ({id,timing})=>window.folio.savePageTiming(id,1,{...timing,startedAt:timing.startedAt-1,totalMs:1,bodyMs:undefined}),{id:paper.id,timing});
+    expect((await screen.evaluate(id=>window.folio.loadPages(id),paper.id))[0].translationTiming).toEqual(timing);
+    await expect(screen.evaluate(async ({id,timing})=>window.folio.savePageTiming(id,1,{...timing,totalMs:NaN}),{id:paper.id,timing})).rejects.toThrow("시간 정보");
     expect(await application.evaluate(()=>(globalThis as typeof globalThis & {calls:unknown[]}).calls.length)).toBe(before);
     if(!scan) {
       await application.evaluate(()=>(globalThis as typeof globalThis & {visualFailure:boolean}).visualFailure=true);
@@ -95,6 +112,7 @@ for(const scan of [false,true]) test(scan?"OCRs an image-only scan while preserv
       await expect(pane.getByRole("alert")).toContainText("visual unavailable");
       await expect(pane).toContainText("본문을 먼저 번역했습니다.");
       await expect(pane.locator("table th")).toHaveText(["모델","점수"]);
+      await expect(pane.getByLabel("1페이지 처리 시간")).toContainText("일부 처리 실패");
     }
   } finally {await application.close();}
 });
