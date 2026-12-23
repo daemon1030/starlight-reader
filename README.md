@@ -190,10 +190,12 @@ Remove-Item Env:FOLIO_REAL_PDF
 
 ## 검증 현황
 
+- Windows x64 설치 앱의 GitHub Releases 실제 자동 업데이트(0.1.0 → 0.1.1), 자동 재실행과 설정·논문·PDF·메모·대화 유지 검증: [검증 기록](docs/auto-update-verification.md)
+
 - macOS Apple Silicon에서 개발 실행 및 Electron 프로덕션 빌드 검증
 - 단위 테스트 56개와 Electron 종단간 테스트 11개 통과
 - Windows 개발 환경에서 19페이지 실제 논문 번역·저장, 문장별 양방향 매핑, 표·번호 수식 표시와 3페이지 병렬 처리 검증
 - 합성 논문 문장과 테스트 이미지·PDF로 실제 ChatGPT 구독 모델의 한국어 번역, 논문 기반 답변, 멀티턴 질문, 이미지 및 PDF 첨부 질문 검증
 - 기존 Folio 인증 저장소에서 연결한 구독 계정의 StarLight 전환 후 연결 복원 검증
 - macOS ARM64용 DMG 설치 이미지 생성 및 마운트 검증, 패키징된 StarLight.app 실행·PDF 렌더링·질의응답 화면 검증
-- Windows는 NSIS 설치 패키징 구성이 포함되어 있으며 Windows 환경에서의 설치 및 최종 실행 검증이 필요합니다.
+- Windows x64 NSIS 설치·실행과 GitHub Releases를 통한 실제 자동 업데이트 검증 완료
