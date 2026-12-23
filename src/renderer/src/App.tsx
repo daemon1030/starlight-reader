@@ -48,7 +48,7 @@ import { visiblePage, scrollToPage, scrollWithin } from "./readerScroll";
 import { LibraryPanel } from "./LibraryPanel";
 import { AppUpdates } from "./AppUpdates";
 import { LibraryFolderList, LibraryOpenDialog } from "./LibraryDialogs";
-import { openPdf, extractPage, renderPageImage, alignPage, type PDFDocumentProxy } from "./pdf";
+import { openPdf, extractPage, renderVisualInput, alignPage, type PDFDocumentProxy } from "./pdf";
 import {
   defaultSettings,
   PAGE_EXTRACTION_VERSION,
@@ -63,7 +63,10 @@ import {
   type Settings,
   type Translation,
   type TranslationGuide,
+  type VisualResult,
 } from "../../shared/types";
+import { taskQueue } from "../../shared/task-queue";
+import { mergeVisualResult, bodyPage } from "../../shared/visual-page";
 const api = window.folio;
 const paperTabMime = "application/x-folio-paper-tab";
 const sidebarSections = [
@@ -346,7 +349,7 @@ function SettingsDialog({
           </p>
           {message && <p className="notice">{message}</p>}
           <p className="hint">
-            실제 AI 서비스를 선택하면 논문 문맥, 번역할 페이지 이미지와 문장,
+            실제 AI 서비스를 선택하면 논문 문맥, 번역할 문장과 필요한 표·이미지 영역,
             질문에 포함된 내용이 선택한 서비스로 전송됩니다.
           </p>
           <h3>읽기 및 번역</h3>
@@ -381,7 +384,7 @@ function SettingsDialog({
               {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}페이지{n === 3 ? " (권장)" : ""}</option>)}
             </select>
           </label>
-          <p className="hint">용어 사전과 페이지 분석은 저장해 재사용합니다. 여러 페이지를 번역할 때 각 페이지가 완료되는 대로 저장됩니다.</p>
+          <p className="hint">본문은 바로 번역하고 표·이미지는 별도로 분석합니다. 결과는 완성되는 부분부터 저장합니다.</p>
           <label>
             번역 용어 사전
             <textarea
@@ -499,6 +502,7 @@ export default function App() {
       items: Translation[];
       completed: number;
       total?: number;
+      visualPending?: number;
     }>>({}),
     [translationErrors, setTranslationErrors] = useState<
       Record<number, string>
@@ -568,6 +572,7 @@ export default function App() {
     translationKeyRef = useRef(""),
     loadVersion = useRef(0),
     activeRequests = useRef(new Map<number, string>()),
+    bodyRequests = useRef(new Set<string>()),
     chatRequest = useRef<string | null>(null),
     chatSessionRef = useRef<string | null>(null),
     chatSessionVersion = useRef(0),
@@ -1001,7 +1006,7 @@ export default function App() {
       setChatSessions(savedSessions);
       activateChatSession(selectedSession?.id ?? null, savedMessages);
       const cache = Object.fromEntries(saved
-        .filter((item) => item.extractionVersion === PAGE_EXTRACTION_VERSION)
+        .filter((item) => item.extractionVersion === PAGE_EXTRACTION_VERSION && (item.layoutVersion || item.visualVersion === 1))
         .map((item) => [item.page, item]));
       setPages(cache);
       pagesRef.current = cache;
@@ -1162,10 +1167,10 @@ export default function App() {
     }
     return ()=>{cancelled=true;};
   },[doc,pages]);
-  // Scrolling changes the next translation target, never an in-flight request.
+  // Prioritize the next visible body after active text requests finish.
   useEffect(() => {
-    if (!activeRequests.current.size) setTranslationPage(page);
-  }, [page]);
+    if (!translateAll && !bodyRequests.current.size) setTranslationPage(page);
+  }, [page, translateAll, translationProgress]);
   useEffect(() => {
     if (!paper || !doc) return;
     const key = paper.id;
@@ -1196,6 +1201,8 @@ export default function App() {
     const ownRequests = new Map<number, string>();
     const subscriptions = new Set<() => void>();
     const imageRequests = new Set<AbortController>();
+    const runVisual = taskQueue(2);
+    const pageCompletions: Promise<void>[] = [];
     const automatic =
       !translateAll && settings.mode === "current"
         ? [translationPage]
@@ -1229,9 +1236,13 @@ export default function App() {
                 entry = pagesRef.current[number];
               }
               if (stopped || !entry) return;
+              const force=forceAll || (manual && forceTranslation);
+              const previousTranslations=translationRef.current[number];
+              const bodyCached=previousTranslations && bodyPage(entry).sentences.every(s=>previousTranslations.some(t=>t.id===s.id));
+              const visualsCached=settings.provider==="mock" || !(entry.visualRegions??[]).some(r=>!entry.completedVisualRegions?.includes(r.id));
               if (
-                !entry.sentences.length ||
-                (translationRef.current[number] && !(forceAll || (manual && forceTranslation))) ||
+                (!entry.sentences.length && !entry.visualRegions?.length) ||
+                (bodyCached && visualsCached && !force) ||
                 (!manual && translationErrorRef.current[number])
               ) {
                 continue;
@@ -1241,73 +1252,112 @@ export default function App() {
               activeRequests.current.set(number, requestId);
               let reviewedEntry = entry;
               const oldTranslations = translationRef.current[number];
-              const applyPage = (value: PageData) => {
-                pagesRef.current = { ...pagesRef.current, [number]: value };
+              const visualTargets=settings.provider==="mock"?[]:(entry.visualRegions??[]).filter(r=>force || !entry.completedVisualRegions?.includes(r.id));
+              let visualPending=visualTargets.length, bodyFinished=false;
+              const committed=new Map((oldTranslations??[]).map(t=>[t.id,t]));
+              const partial=new Map<string,Translation>();
+              const visualResults=new Map<string,VisualResult>();
+              const errors:string[]=[];
+              const applyPage=()=>{
+                pagesRef.current={...pagesRef.current,[number]:reviewedEntry};
                 setPages(pagesRef.current);
               };
-              let canShowNew = true;
-              const partial = new Map<string, Translation>();
-              const initialProgress = { phase: "image" as const, items: oldTranslations ?? [], completed: 0, total: entry.sentences.length };
-              setTranslationProgress((current) => ({ ...current, [number]: initialProgress }));
-              const unsubscribeTranslation = api.onTranslation((event) => {
-                if (stopped || event.requestId !== requestId) return;
-                if (event.phase) setTranslationProgress((current) => ({ ...current, [number]: { ...(current[number] ?? initialProgress), phase: event.phase! } }));
-                if (event.page) {
-                  reviewedEntry = event.page;
-                  canShowNew = !oldTranslations?.length || entry.sentences.map((s) => s.id).join() === reviewedEntry.sentences.map((s) => s.id).join();
-                  if (canShowNew) applyPage(reviewedEntry);
+              const commitItems=()=>{
+                translationRef.current={...translationRef.current,[number]:[...committed.values()]};
+                setTranslations(translationRef.current);
+              };
+              const progress=()=>{
+                if(stopped) return;
+                const visible=new Map(committed);
+                for(const [id,item] of partial) visible.set(id,item);
+                setTranslationProgress(current=>({...current,[number]:{
+                  phase:bodyFinished&&visualPending?"layout":"translation",
+                  items:[...visible.values()],completed:partial.size,total:bodyPage(reviewedEntry).sentences.length,visualPending,
+                }}));
+              };
+              const applyVisual=(result:VisualResult)=>{
+                if(stopped || visualResults.has(result.regionId)) return;
+                for(const sentence of reviewedEntry.sentences.filter(s=>s.visualRegionId===result.regionId)) committed.delete(sentence.id);
+                reviewedEntry=mergeVisualResult(reviewedEntry,result);
+                visualResults.set(result.regionId,result);
+                for(const t of result.translations) committed.set(t.id,t);
+                applyPage(); commitItems(); progress();
+              };
+              progress();
+              const unsubscribeTranslation=api.onTranslation(event=>{
+                if(stopped || event.requestId!==requestId) return;
+                if(event.visualResult) { applyVisual(event.visualResult); return; }
+                if(event.page) {
+                  const existing=reviewedEntry;
+                  reviewedEntry={...event.page,sentences:event.page.sentences.map(s=>existing.sentences.find(current=>current.id===s.id&&current.sourceImage)??s)};
+                  for(const result of visualResults.values()) reviewedEntry=mergeVisualResult(reviewedEntry,result);
+                  applyPage();
                 }
-                if (!event.sentence) return;
-                partial.set(event.sentence.id, event.sentence);
-                const merged = new Map((translationRef.current[number] ?? []).map((item) => [item.id, item]));
-                if (canShowNew) for (const [id, item] of partial) merged.set(id, item);
-                setTranslationProgress((current) => ({ ...current, [number]: { phase: "translation", items: [...merged.values()], completed: partial.size, total: reviewedEntry.sentences.length } }));
+                if(event.sentence) partial.set(event.sentence.id,event.sentence);
+                progress();
               });
               subscriptions.add(unsubscribeTranslation);
-              const imageController = new AbortController();
+              const imageController=new AbortController();
               imageRequests.add(imageController);
+              const request={requestId,paper,page:entry,
+                previous:pagesRef.current[number-1]?.text.slice(-1800)||"",
+                next:pagesRef.current[number+1]?.text.slice(0,1800)||"",
+                abstract:pagesRef.current[1]?.text.slice(0,3000)||"",settings,force,
+              };
+              let body:Promise<void>=Promise.resolve();
+              const complete=(async()=>{
               try {
-                const image = settings.provider !== "mock" && !entry.layoutVersion
-                  ? await renderPageImage(doc, number, imageController.signal) : {};
-                imageRequests.delete(imageController);
-                if (stopped) return;
-                const result = await api.translate({
-                  requestId,
-                  paper,
-                  page: entry,
-                  previous: pagesRef.current[number - 1]?.text.slice(-1800) || "",
-                  next: pagesRef.current[number + 1]?.text.slice(0, 1800) || "",
-                  abstract: pagesRef.current[1]?.text.slice(0, 3000) || "",
-                  settings,
-                  force: forceAll || (manual && forceTranslation),
-                  ...image,
-                });
-                if (!stopped) {
-                  applyPage(reviewedEntry);
-                  const next = { ...translationRef.current, [number]: result };
-                  translationRef.current = next;
-                  setTranslations(next);
-                  setPageTranslationError(number);
-                  setSavedPageRevision((value) => value + 1);
+                bodyRequests.current.add(requestId);
+                // Start text translation before rendering or awaiting any visual crop.
+                body=api.translate(request).then(result=>{
+                  if(stopped) return;
+                  for(const t of result) committed.set(t.id,t);
+                  partial.clear(); commitItems();
+                }).catch(error=>{ if(!stopped) errors.push(errorText(error)); })
+                  .finally(()=>{bodyRequests.current.delete(requestId);bodyFinished=true;progress();});
+                let visualCursor=0;
+                const visualWorker=async()=>{
+                  while(visualCursor<visualTargets.length && !stopped) {
+                    const region=visualTargets[visualCursor++];
+                    try {
+                      await runVisual(imageController.signal,async()=>{
+                      const input=await renderVisualInput(doc,number,region,imageController.signal);
+                      if(stopped) return;
+                      reviewedEntry={...reviewedEntry,sentences:reviewedEntry.sentences.map(s=>s.visualRegionId===region.id?{
+                        ...s,sourceImage:input.image,imageBox:[0,0,1,1],imageSize:[(region.box[2]-region.box[0])*(entry.sourceSize?.[0]??612),(region.box[3]-region.box[1])*(entry.sourceSize?.[1]??792)],
+                      }:s)};
+                      applyPage();
+                      const response=await api.translateVisuals({...request,visuals:[input]});
+                      if(stopped) return;
+                      response.results.forEach(applyVisual);
+                      if(response.warnings.length) errors.push("표·이미지 분석: "+response.warnings.join(" / "));
+                      });
+                    } catch(error) { if(!stopped) errors.push("표·이미지 분석: "+errorText(error)); }
+                    finally { visualPending--; progress(); }
+                  }
+                };
+                await Promise.all([body,...Array.from({length:Math.min(2,visualTargets.length)},()=>visualWorker())]);
+                if(!stopped) {
+                  applyPage(); commitItems();
+                  setPageTranslationError(number,errors.length?errors.join(" / "):undefined);
+                  setSavedPageRevision(value=>value+1);
                 }
-              } catch (error) {
-                if (!stopped) setPageTranslationError(number, errorText(error));
               } finally {
+                bodyRequests.current.delete(requestId);
                 imageRequests.delete(imageController);
-                unsubscribeTranslation();
-                subscriptions.delete(unsubscribeTranslation);
-                if (!stopped) setTranslationProgress((current) => {
-                  const next = { ...current }; delete next[number]; return next;
-                });
-                if (activeRequests.current.get(number) === requestId) {
-                  activeRequests.current.delete(number);
-                }
+                unsubscribeTranslation(); subscriptions.delete(unsubscribeTranslation);
+                if(!stopped) setTranslationProgress(current=>{const next={...current};delete next[number];return next;});
+                if(activeRequests.current.get(number)===requestId) activeRequests.current.delete(number);
                 ownRequests.delete(number);
               }
+              })();
+              pageCompletions.push(complete);
+              await body;
             }
           };
           const concurrency = Math.max(1, Math.min(4, Math.floor(settings.translationConcurrency ?? 3) || 3));
           await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
+          await Promise.all(pageCompletions);
           if (!stopped) {
             setRequestedPage(null);
             setForceTranslation(false);
@@ -2173,7 +2223,7 @@ export default function App() {
                           startAllPages(number);
                         }}
                         disabled={Boolean(
-                          pages[number] && !pages[number].sentences.length,
+                          pages[number] && !pages[number].sentences.length && !pages[number].visualRegions?.length,
                         )}
                       />
                     )}
@@ -2187,6 +2237,7 @@ export default function App() {
                               completed={translationProgress[number]?.completed ?? 0}
                               progressTotal={translationProgress[number]?.total}
                               phase={translationProgress[number]?.phase ?? "translation"}
+                              visualPending={translationProgress[number]?.visualPending??0}
                               translating={Boolean(translationProgress[number])}
                               error={translationErrors[number]}
                               hover={settings.sync ? hover : ""}

@@ -8,11 +8,12 @@ import type {
   ChatRequest,
   PageData,
   TranslationEvent,
+  TranslationGuide, VisualRequest, VisualResult, Box,
 } from "../shared/types";
 import { apiKey, oauthToken } from "./auth";
 import { translationStream } from "./translation-stream";
 import { PAGE_EXTRACTION_VERSION } from "../shared/types";
-import { documentGuide, reviewedPage } from "./academic-translation";
+import { reviewedPage } from "./academic-translation";
 import { abortable } from "../shared/abortable";
 import { academicInstructions, keepOriginal, prepareSentence } from "./translation-policy";
 import {
@@ -22,10 +23,15 @@ import {
   loadAppliedTranslation,
   saveAppliedTranslation,
   saveTranslation,
+  loadTranslationGuide, loadVisualResult, saveVisualResult,
 } from "./database";
+import { bodyPage } from "../shared/visual-page";
+import { visualKey } from "./content-key";
+import { academicSentences } from "../shared/academic-sentences";
 const active = new Map<string, AbortController>();
 export function cancel(id: string) {
   active.get(id)?.abort();
+  for (const [key,controller] of active) if(key.startsWith(`${id}:visual:`)) controller.abort();
 }
 async function credential(provider: Provider) {
   return provider === "chatgpt" ? oauthToken() : apiKey();
@@ -222,6 +228,7 @@ function translationSourceKey(documentId: string, page: PageData) {
   ])).digest("hex");
 }
 function savedPageTranslation(documentId: string, page: PageData, settings: Settings) {
+  page=bodyPage(page);
   const sourceKey = translationSourceKey(documentId, page);
   const applied = loadAppliedTranslation(sourceKey);
   if (applied) return applied;
@@ -243,135 +250,174 @@ export function cachedTranslations(
   for (const page of loadPages(documentId)) {
     if (page.extractionVersion !== PAGE_EXTRACTION_VERSION) continue;
     const cached = savedPageTranslation(documentId, page, settings);
-    if (cached) result[page.page] = cached;
+    const visual=(page.visualRegions??[]).flatMap(region=>loadVisualResult(visualKey(documentId,page.page,region))?.translations??[]);
+    if (cached || visual.length) result[page.page] = [...(cached??[]),...visual];
   }
   return result;
+}
+async function translateText(req: TranslateRequest, page: PageData, guide: TranslationGuide, signal: AbortSignal, onSentence?: (sentence: Translation) => void): Promise<Translation[]> {
+  const document = loadPages(req.paper.id) || [];
+  const collected = new Map<string, string>();
+  for (const sentence of page.sentences.filter(keepOriginal)) {
+    collected.set(sentence.id, sentence.originalText);
+    onSentence?.({ id: sentence.id, text: sentence.originalText });
+  }
+  const prepared = page.sentences.filter((s) => !keepOriginal(s)).map((s) => prepareSentence(s, page, document, guide, req.settings.glossary));
+  const aliases = new Map(prepared.map((s,i) => [s.source.id, `s${i}`]));
+  const byAlias = new Map(prepared.flatMap((s) => [[aliases.get(s.source.id)!, s] as const, [s.source.id, s] as const]));
+  let remaining = prepared;
+  for (let attempt = 0; attempt < 3 && remaining.length; attempt++) {
+    const input = [
+      {
+        role: "user",
+        content: JSON.stringify({
+          title: req.paper.title,
+          abstract: req.abstract,
+          previous: req.previous,
+          next: req.next,
+          glossary: req.settings.glossary,
+          documentGuide: guide,
+          paragraphs: [...new Map(page.sentences.filter((s) => s.kind === "paragraph").map((s) => [s.paragraphId,
+            page.sentences.filter((other) => other.paragraphId === s.paragraphId).map((other) => other.originalText).join(" ")])).entries()]
+            .map(([id, text]) => ({ id, text })),
+          sentences: remaining.map((s) => ({
+            id: aliases.get(s.source.id),
+            paragraphId: s.source.paragraphId,
+            kind: s.source.kind ?? "paragraph",
+            text: s.text,
+            protected: s.protected,
+          })),
+        }),
+      },
+    ];
+    const instructions = academicInstructions;
+    let raw: string;
+    const allowed = new Set(remaining.map((s) => s.source.id));
+    const stream = () => translationStream((sentence) => {
+      const source = byAlias.get(sentence.id);
+      if (!source || !allowed.has(source.source.id) || signal.aborted) return;
+      const text = source.decode(sentence.text);
+      if (text) onSentence?.({ id: source.source.id, text });
+    });
+    try {
+      raw = await infer(
+        req.settings,
+        instructions,
+        input,
+        signal,
+        stream(),
+        translationSchema,
+      );
+    } catch (error) {
+      if (
+        !/json_schema|structured output|text\.format|response format/i.test(
+          String(error),
+        )
+      )
+        throw error;
+      raw = await infer(req.settings, instructions, input, signal, stream());
+    }
+    let parsed: { translations: Translation[] };
+    try {
+      parsed = JSON.parse(
+        raw
+          .trim()
+          .replace(/^```(?:json)?\s*/i, "")
+          .replace(/\s*```$/, ""),
+      ) as { translations: Translation[] };
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed.translations)) continue;
+    for (const s of remaining) {
+      const matches = parsed.translations.filter(
+        (t) => (t.id === aliases.get(s.source.id) || t.id === s.source.id) && typeof t.text === "string" && t.text.trim(),
+      );
+      const text = matches.length === 1 ? s.decode(matches[0].text) : null;
+      if (text) collected.set(s.source.id, text);
+    }
+    remaining = remaining.filter((s) => !collected.has(s.source.id));
+  }
+  if (remaining.length)
+    throw new Error("일부 문장의 용어·원문 보존 검증에 실패했습니다. 기존 번역을 유지합니다. 다시 시도하세요.");
+  const result = page.sentences.map((s) => ({
+    id: s.id,
+    text: collected.get(s.id)!,
+  }));
+  signal.throwIfAborted();
+  return result;
+}
+function currentGuide(req: TranslateRequest): TranslationGuide {
+  return loadTranslationGuide(req.paper.id,req.settings.glossary) ?? { summary:req.abstract.slice(0,3000),terms:[],preserve:[] };
 }
 export async function translate(
   req: TranslateRequest,
   onSentence?: (sentence: Translation) => void,
   onProgress?: (event: Pick<TranslationEvent, "page" | "phase">) => void,
 ): Promise<Translation[]> {
-  const controller = new AbortController();
-  active.set(req.requestId, controller);
+  const controller=new AbortController();
+  active.set(req.requestId,controller);
   try {
-    const cached = !req.force && savedPageTranslation(req.paper.id, req.page, req.settings);
-    if (cached) return cached;
-    if (req.settings.provider === "mock") {
-      const result = req.page.sentences.map((s) => ({
-        id: s.id,
-        text: keepOriginal(s) ? s.originalText : `[데모] ${s.originalText}`,
-      }));
-      saveTranslation(translationKey(req.paper.id, req.page, req.settings), result, translationSourceKey(req.paper.id, req.page));
-      return result;
-    }
-    onProgress?.({ phase: "guide" });
-    const [guide, page] = await Promise.all([
-      documentGuide(req, infer, controller.signal).then((guide) => {
-        onProgress?.({ phase: "layout" });
-        return guide;
-      }),
-      reviewedPage(req, infer, controller.signal),
-    ]);
-    onProgress?.({ page, phase: "translation" });
-    const key = translationKey(req.paper.id, page, req.settings);
-    const sourceKey = translationSourceKey(req.paper.id, page);
-    const document = loadPages(req.paper.id) || [];
-    const collected = new Map<string, string>();
-    for (const sentence of page.sentences.filter(keepOriginal)) {
-      collected.set(sentence.id, sentence.originalText);
-      onSentence?.({ id: sentence.id, text: sentence.originalText });
-    }
-    const prepared = page.sentences.filter((s) => !keepOriginal(s)).map((s) => prepareSentence(s, page, document, guide, req.settings.glossary));
-    const aliases = new Map(prepared.map((s,i) => [s.source.id, `s${i}`]));
-    const byAlias = new Map(prepared.flatMap((s) => [[aliases.get(s.source.id)!, s] as const, [s.source.id, s] as const]));
-    let remaining = prepared;
-    for (let attempt = 0; attempt < 3 && remaining.length; attempt++) {
-      const input = [
-        {
-          role: "user",
-          content: JSON.stringify({
-            title: req.paper.title,
-            abstract: req.abstract,
-            previous: req.previous,
-            next: req.next,
-            glossary: req.settings.glossary,
-            documentGuide: guide,
-            paragraphs: [...new Map(page.sentences.filter((s) => s.kind === "paragraph").map((s) => [s.paragraphId,
-              page.sentences.filter((other) => other.paragraphId === s.paragraphId).map((other) => other.originalText).join(" ")])).entries()]
-              .map(([id, text]) => ({ id, text })),
-            sentences: remaining.map((s) => ({
-              id: aliases.get(s.source.id),
-              paragraphId: s.source.paragraphId,
-              kind: s.source.kind ?? "paragraph",
-              text: s.text,
-              protected: s.protected,
-            })),
-          }),
-        },
-      ];
-      const instructions = academicInstructions;
-      let raw: string;
-      const allowed = new Set(remaining.map((s) => s.source.id));
-      const stream = () => translationStream((sentence) => {
-        const source = byAlias.get(sentence.id);
-        if (!source || !allowed.has(source.source.id) || controller.signal.aborted) return;
-        const text = source.decode(sentence.text);
-        if (text) onSentence?.({ id: source.source.id, text });
-      });
-      try {
-        raw = await infer(
-          req.settings,
-          instructions,
-          input,
-          controller.signal,
-          stream(),
-          translationSchema,
-        );
-      } catch (error) {
-        if (
-          !/json_schema|structured output|text\.format|response format/i.test(
-            String(error),
-          )
-        )
-          throw error;
-        raw = await infer(req.settings, instructions, input, controller.signal, stream());
-      }
-      let parsed: { translations: Translation[] };
-      try {
-        parsed = JSON.parse(
-          raw
-            .trim()
-            .replace(/^```(?:json)?\s*/i, "")
-            .replace(/\s*```$/, ""),
-        ) as { translations: Translation[] };
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(parsed.translations)) continue;
-      for (const s of remaining) {
-        const matches = parsed.translations.filter(
-          (t) => (t.id === aliases.get(s.source.id) || t.id === s.source.id) && typeof t.text === "string" && t.text.trim(),
-        );
-        const text = matches.length === 1 ? s.decode(matches[0].text) : null;
-        if (text) collected.set(s.source.id, text);
-      }
-      remaining = remaining.filter((s) => !collected.has(s.source.id));
-    }
-    if (remaining.length)
-      throw new Error("일부 문장의 용어·원문 보존 검증에 실패했습니다. 기존 번역을 유지합니다. 다시 시도하세요.");
-    const result = page.sentences.map((s) => ({
-      id: s.id,
-      text: collected.get(s.id)!,
-    }));
+    const page=bodyPage(req.page);
+    const cached=!req.force && savedPageTranslation(req.paper.id,page,req.settings);
+    if(cached) return cached;
+    // Full-page review remains available for explicit legacy/scanned requests only.
+    const reviewed=req.pageImage ? await reviewedPage(req,infer,controller.signal) : academicSentences(page);
+    onProgress?.({page:req.page.visualVersion?req.page:reviewed,phase:"translation"});
+    const result=req.settings.provider==="mock"
+      ? reviewed.sentences.map(s=>({id:s.id,text:keepOriginal(s)?s.originalText:`[데모] ${s.originalText}`}))
+      : await translateText(req,reviewed,currentGuide(req),controller.signal,onSentence);
     controller.signal.throwIfAborted();
-    if (page.layoutVersion) saveTranslation(key, result, sourceKey, { documentId: req.paper.id, page: page.page, data: page });
-    else saveTranslation(key, result, sourceKey);
+    const key=translationKey(req.paper.id,reviewed,req.settings);
+    const sourceKey=translationSourceKey(req.paper.id,reviewed);
+    if(reviewed.layoutVersion) saveTranslation(key,result,sourceKey,{documentId:req.paper.id,page:reviewed.page,data:reviewed});
+    else saveTranslation(key,result,sourceKey);
     return result;
-  } finally {
-    controller.abort();
-    active.delete(req.requestId);
-  }
+  } finally { controller.abort(); active.delete(req.requestId); }
+}
+export async function translateVisuals(req: VisualRequest, onResult?: (result: VisualResult) => void): Promise<{results:VisualResult[];warnings:string[]}> {
+  if(!Array.isArray(req.visuals) || req.visuals.length>32) throw new Error("분석할 영역 목록이 올바르지 않습니다.");
+  const results:VisualResult[]=[], warnings:string[]=[];
+  await Promise.all(req.visuals.map(async input=>{
+    const controller=new AbortController();
+    const activeKey=`${req.requestId}:visual:${input.region.id}`;
+    active.set(activeKey,controller);
+    try {
+      const region=req.page.visualRegions?.find(r=>r.id===input.region.id);
+      if(!region || JSON.stringify(region)!==JSON.stringify(input.region)) throw new Error("원본 페이지에 없는 분석 영역입니다.");
+      const key=visualKey(req.paper.id,req.page.page,region);
+      const cached=!req.force && loadVisualResult(key);
+      if(cached) { results.push(cached); onResult?.(cached); return; }
+      const [w,h]=req.page.sourceSize??[612,792];
+      const [x0,y0]=req.page.sourceOrigin??[0,0];
+      const [left,top,right,bottom]=region.box;
+      if(!region.box.every(n=>Number.isFinite(n)&&n>=0&&n<=1)||left>=right||top>=bottom) throw new Error("분석 영역 좌표가 올바르지 않습니다.");
+      const cropSize:[number,number]=[(right-left)*w,(bottom-top)*h];
+      const crop:PageData={page:req.page.page,text:region.text,sentences:[],extractionVersion:req.page.extractionVersion};
+      let reviewed=await reviewedPage({...req,page:crop,pageImage:input.image,pageSize:cropSize},infer,controller.signal,false);
+      if(region.kind==="table" && !reviewed.sentences.some(s=>s.kind==="table")) throw new Error("표 구조를 확인하지 못했습니다. 본문과 원문 표는 유지됩니다.");
+      if(region.kind==="figure" && !reviewed.sentences.some(s=>s.kind==="figure")) {
+        reviewed={...reviewed,sentences:[{id:`${req.paper.id}:${req.page.page}:graphic`,documentId:req.paper.id,paragraphId:"graphic",kind:"figure",originalText:"[Figure]",sourceBox:[0,0,1,1],regions:[]},...reviewed.sentences]};
+      }
+      const translated=await translateText(req,reviewed,currentGuide(req),controller.signal);
+      const sentences=reviewed.sentences.map(s=>{
+        const local=s.sourceBox!;
+        const box:Box=[left+local[0]*(right-left),top+local[1]*(bottom-top),left+local[2]*(right-left),top+local[3]*(bottom-top)];
+        const originalImage=s.kind==="figure"||s.kind==="table"||s.kind==="equation"||s.confidence==="uncertain";
+        return {...s,id:`${req.paper.id}:${req.page.page}:${region.id}:${s.id.split(":layout").at(-1)}`,
+          visualRegionId:region.id,paragraphId:`${req.page.page}:${region.id}:${s.paragraphId}`,
+          sourceBox:box,sourceImage:originalImage?input.image:undefined,imageBox:originalImage?local:undefined,imageSize:originalImage?cropSize:undefined,
+          regions:[{page:req.page.page,boxes:[[x0+box[0]*w,y0+(1-box[3])*h,x0+box[2]*w,y0+(1-box[1])*h] as Box]}]};
+      });
+      const result:VisualResult={regionId:region.id,sentences,translations:translated.map((t,i)=>({...t,id:sentences[i].id}))};
+      controller.signal.throwIfAborted();
+      saveVisualResult(key,result);
+      results.push(result); onResult?.(result);
+    } catch(error) {
+      if(!controller.signal.aborted) warnings.push(error instanceof Error?error.message:String(error));
+    } finally { controller.abort(); active.delete(activeKey); }
+  }));
+  return {results,warnings};
 }
 export async function chat(req: ChatRequest, onDelta: (delta: string) => void) {
   const controller = new AbortController();

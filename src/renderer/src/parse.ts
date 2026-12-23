@@ -213,6 +213,7 @@ export function buildPage(
       documentId,
       paragraphId: `${page}:${paragraph}`,
       originalText: trimmed,
+      kind: titleStarts.has(paragraphStarts[paragraph]) ? "heading" : "paragraph",
       regions: [{ page, boxes }],
     });
   }

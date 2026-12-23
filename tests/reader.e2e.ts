@@ -6,7 +6,8 @@ import { randomUUID, createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { TranslateRequest } from "../src/shared/types";
 import { PAGE_EXTRACTION_VERSION } from "../src/shared/types";
-test("reconstructs dialogue, tables and math, commits atomically and restores the document glossary", async () => {
+import { guideKey } from "../src/main/content-key";
+test("preserves legacy full-page layouts, atomic caches and document glossaries", async () => {
   const dir = join(tmpdir(), `starlight-academic-${randomUUID()}`);
   await mkdir(dir, { recursive: true });
   const fixture = join(dir, "academic.pdf");
@@ -63,15 +64,21 @@ test("reconstructs dialogue, tables and math, commits atomically and restores th
     ])).digest("hex");
     const db = new DatabaseSync(join(dir,"folio.sqlite"));
     db.prepare("INSERT OR REPLACE INTO translations VALUES (?,?)").run(key,JSON.stringify(page.sentences.map(s=>({id:s.id,text:"기존 번역 유지"}))));
+    db.prepare("INSERT OR REPLACE INTO translation_guides VALUES (?,?,?)").run(guideKey(paper.id,""),paper.id,JSON.stringify({summary:"VLM",terms:[{source:"sycophancy",korean:"아첨 성향",mode:"bilingual"}],preserve:["LLaVA-1.5","MM-SY"]}));
     db.close();
     await screen.reload();
     const pane = screen.locator('.translated-paper[data-page="1"]');
     await expect(pane.locator(".translated-sentence").first()).toContainText("기존 번역 유지");
-    await pane.getByRole("button",{name:"다시 번역",exact:true}).click();
+    const legacyTranslation=screen.evaluate(async ({paper,page})=>{
+      const canvas=document.querySelector('.pdf-page-slot[data-page="1"] canvas') as HTMLCanvasElement;
+      return window.folio.translate({requestId:"legacy-layout",paper,page,settings:await window.folio.getSettings(),previous:"",next:"",abstract:"",force:true,pageImage:canvas.toDataURL("image/png"),pageSize:[612,792]});
+    },{paper,page});
     await expect.poll(()=>application.evaluate(()=>typeof (globalThis as typeof globalThis & {finishAcademic?:()=>void}).finishAcademic)).toBe("function");
     await expect(pane.locator(".translated-sentence").first()).toContainText("기존 번역 유지");
     expect((await screen.evaluate(id=>window.folio.loadPages(id),paper.id)).find(p=>p.page===1)?.layoutVersion).toBeUndefined();
     await application.evaluate(()=>(globalThis as typeof globalThis & {finishAcademic?:()=>void}).finishAcademic?.());
+    await legacyTranslation;
+    await screen.reload();
     await expect(pane).toContainText("아첨 성향(sycophancy)");
     const appliedPage=(await screen.evaluate(id=>window.folio.loadPages(id),paper.id)).find(p=>p.page===1)!;
     const body=appliedPage.sentences.filter(s=>s.kind==="paragraph");

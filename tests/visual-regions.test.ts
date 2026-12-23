@@ -1,0 +1,47 @@
+import { expect, it } from "vitest";
+import { detectVisualRegions, graphicalBounds, insideRegion } from "../src/renderer/src/visualRegions";
+import type { TextFragment } from "../src/renderer/src/parse";
+import { bodyPage, mergeVisualResult } from "../src/shared/visual-page";
+import type { PageData, VisualResult } from "../src/shared/types";
+
+const text=(str:string,x:number,y:number,width=60):TextFragment=>({str,width,height:10,transform:[10,0,0,10,x,y]});
+it("isolates aligned numeric tables while leaving surrounding prose and captions in the body",()=>{
+  const body=text("The method improves accuracy.",60,740,230);
+  const caption=text("Table 1. Evaluation results.",60,680,220);
+  const cells=[text("Model",60,650),text("Score",200,650,40),text("Baseline",60,630),text("0.8",200,630,20),text("Proposed",60,610),text("0.9",200,610,20)];
+  const regions=detectVisualRegions([body,caption,...cells],612,792,[]);
+  expect(regions).toHaveLength(1);expect(regions[0].kind).toBe("table");
+  expect(cells.every(item=>insideRegion(item,regions[0].box,612,792))).toBe(true);
+  expect(insideRegion(body,regions[0].box,612,792)).toBe(false);
+  expect(insideRegion(caption,regions[0].box,612,792)).toBe(false);
+});
+it("does not mistake two prose columns or a page background for a table or figure",()=>{
+  const items=Array.from({length:8},(_,i)=>[text(`Left column sentence ${i}.`,50,700-i*14,220),text(`Right column sentence ${i}.`,320,700-i*14,220)]).flat();
+  expect(detectVisualRegions(items,612,792,[[0,0,612,792]])).toEqual([]);
+});
+it("recognizes a one-row table with aligned named headers",()=>{
+  expect(detectVisualRegions([text("Model",60,650),text("Score",200,650,40),text("Baseline",60,630),text("0.8",200,630,20)],612,792,[])).toHaveLength(1);
+});
+it("detects embedded graphics and reserves full-page OCR for image-only scans",()=>{
+  const items=[text("A body sentence that can be translated now.",50,740,260)];
+  const image=detectVisualRegions(items,612,792,[[320,400,500,550]]);
+  expect(image).toHaveLength(1);expect(image[0].kind).toBe("figure");
+  expect(image[0].box[2]-image[0].box[0]).toBeLessThan(.4);
+  expect(detectVisualRegions([],612,792,[[0,0,612,792]])[0]).toMatchObject({kind:"scan",box:[0,0,1,1]});
+});
+it("tracks saved transforms and repeated images when locating graphic bounds",()=>{
+  const ops={save:1,restore:2,transform:3,paintImageXObject:4,paintImageXObjectRepeat:5};
+  expect(graphicalBounds({fnArray:[1,3,4,2,5],argsArray:[[],[100,0,0,50,20,30],[],[],["img",10,20,[200,300,220,300]]]},ops)).toEqual([[20,30,120,80],[200,300,210,320],[220,300,230,320]]);
+});
+it("merges each completed region without changing body sentence IDs or body cache input",()=>{
+  const body={id:"body",documentId:"p",paragraphId:"a",originalText:"Body.",regions:[]};
+  const placeholder={...body,id:"table",visualRegionId:"v",originalText:"Raw table"};
+  const page:PageData={page:1,text:"Body.",visualVersion:1,sentences:[body,placeholder]};
+  const result:VisualResult={regionId:"v",sentences:[{...placeholder,id:"table-result",originalText:"| Data |"}],translations:[{id:"table-result",text:"| 자료 |"}]};
+  const merged=mergeVisualResult(page,result);
+  expect(merged.sentences.map(s=>s.id)).toEqual(["body","table-result"]);
+  expect(bodyPage(page).sentences).toEqual(bodyPage(merged).sentences);
+  expect(merged.completedVisualRegions).toEqual(["v"]);
+  expect(merged.text).toContain("| Data |");
+  expect(mergeVisualResult(merged,result).sentences).toHaveLength(2);
+});

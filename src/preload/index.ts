@@ -27,6 +27,7 @@ const api: FolioAPI = {
   loadPages: (id) => ipcRenderer.invoke("loadPages", id),
   getTranslationGuide: (id, glossary) => ipcRenderer.invoke("getTranslationGuide", id, glossary),
   translate: (req) => ipcRenderer.invoke("translate", req),
+  translateVisuals: (req) => ipcRenderer.invoke("translateVisuals",req),
   cachedTranslations: (documentId, settings) =>
     ipcRenderer.invoke("cachedTranslations", documentId, settings),
   chat: (req) => ipcRenderer.invoke("chat", req),

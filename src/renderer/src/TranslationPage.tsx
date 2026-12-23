@@ -55,6 +55,7 @@ interface Props {
   completed?: number;
   progressTotal?: number;
   phase?: "image" | "guide" | "layout" | "translation";
+  visualPending?: number;
   error?: string;
   hover: string;
   onHover(id: string): void;
@@ -70,6 +71,7 @@ export function TranslationPage({
   completed = 0,
   progressTotal,
   phase = "translation",
+  visualPending = 0,
   error,
   hover,
   onHover,
@@ -85,7 +87,7 @@ export function TranslationPage({
     const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
     return () => clearInterval(timer);
   }, [translating, phase]);
-  const translated = Boolean(translations?.length);
+  const translated = Boolean(translations?.length || data?.sentences.some(s=>s.visualRegionId&&s.sourceImage));
   const translationMap = new Map(
     translations?.map((item) => [item.id, item.text]) ?? [],
   );
@@ -111,7 +113,7 @@ export function TranslationPage({
       )}
       {translated && data ? (
         data.sentences.map((sentence, i) => {
-          const text = translationMap.get(sentence.id);
+          const text = translationMap.get(sentence.id) ?? (sentence.visualRegionId ? sentence.originalText : undefined);
           if (!text || /^[\s*_`]+$/.test(sentence.originalText)) return null;
           return (
             <Fragment key={sentence.id}>
@@ -138,9 +140,9 @@ export function TranslationPage({
           <TranslationActions
             onTranslate={() => onTranslate(number)}
             onTranslateAll={() => onTranslateAll(number)}
-            disabled={Boolean(data && !data.sentences.length)}
+            disabled={Boolean(data && !data.sentences.length && !data.visualRegions?.length)}
           />
-          {data && !data.sentences.length && (
+          {data && !data.sentences.length && !data.visualRegions?.length && (
             <p className="translation-placeholder">
               이 페이지에서 텍스트를 추출할 수 없습니다.
             </p>
@@ -149,7 +151,8 @@ export function TranslationPage({
       ) : null}
       {translating && (
         <div className="translation-progress" role="status">
-          <Loader2 size={20} className="spin" /> {phase === "image" ? "페이지 이미지 준비 중" : phase === "guide" ? "논문 용어 정리 중" : phase === "layout" ? "페이지 구조 확인 중" : "번역 중"}
+          <Loader2 size={20} className="spin" /> {phase === "image" ? "페이지 이미지 준비 중" : phase === "guide" ? "논문 용어 정리 중" : phase === "layout" ? "표·이미지 분석 중" : "본문 번역 중"}
+          {visualPending > 0 && <span>· {phase === "layout" ? "" : "표·이미지 "}{visualPending}개 처리 중</span>}
           {elapsed > 0 && <span aria-hidden="true">· {elapsed}초 경과</span>}
           {data && phase === "translation" && ` (${completed}/${progressTotal ?? data.sentences.length}문장)`}
         </div>

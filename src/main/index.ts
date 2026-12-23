@@ -14,6 +14,7 @@ import type {
   TranslateRequest,
   Message,
   Provider,
+  VisualRequest,
 } from "../shared/types";
 let window: BrowserWindow | null = null;
 const dev = !app.isPackaged;
@@ -137,6 +138,9 @@ app.whenReady().then(async () => {
     ),
   );
   register("cachedTranslations", ai.cachedTranslations);
+  register("translateVisuals", (req: VisualRequest) => ai.translateVisuals(req, result =>
+    window?.webContents.send("translation", {requestId:req.requestId,visualResult:result}),
+  ));
   register("getTranslationGuide", db.loadTranslationGuide);
   register("chat", async (req: ChatRequest) => {
     try {

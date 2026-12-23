@@ -13,7 +13,20 @@ export interface Sentence {
   confidence?: "high" | "uncertain";
   sourceBox?: Box;
   alignment?: "exact" | "anchors" | "block" | "unavailable";
+  visualRegionId?: string;
+  sourceImage?: string;
+  imageBox?: Box;
+  imageSize?: [number, number];
 }
+export interface VisualRegion {
+  id: string;
+  kind: "table" | "figure" | "equation" | "scan";
+  box: Box;
+  text: string;
+}
+export interface VisualInput { region: VisualRegion; image: string }
+export interface VisualResult { regionId: string; sentences: Sentence[]; translations: Translation[] }
+export interface VisualRequest extends TranslateRequest { visuals: VisualInput[] }
 export type ContentKind = "heading" | "paragraph" | "dialogue" | "caption" | "table" | "equation" | "reference" | "code" | "figure" | "metadata";
 export const PAGE_LAYOUT_VERSION = 1;
 export interface TermRule {
@@ -36,6 +49,10 @@ export interface PageData {
   alignmentVersion?: number;
   sourceImage?: string;
   sourceSize?: [number, number];
+  sourceOrigin?: [number, number];
+  visualVersion?: number;
+  visualRegions?: VisualRegion[];
+  completedVisualRegions?: string[];
 }
 export const PAGE_EXTRACTION_VERSION = 3;
 export interface Paper {
@@ -132,6 +149,7 @@ export interface TranslationEvent {
   sentence?: Translation;
   page?: PageData;
   phase?: "image" | "guide" | "layout" | "translation";
+  visualResult?: VisualResult;
 }
 export const defaultSettings: Settings = {
   provider: "mock",
@@ -179,6 +197,7 @@ export interface FolioAPI {
   loadPages(documentId: string): Promise<PageData[]>;
   getTranslationGuide(documentId: string, glossary: string): Promise<TranslationGuide | null>;
   translate(request: TranslateRequest): Promise<Translation[]>;
+  translateVisuals(request: VisualRequest): Promise<{ results: VisualResult[]; warnings: string[] }>;
   cachedTranslations(
     documentId: string,
     settings: Settings,

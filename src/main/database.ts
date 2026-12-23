@@ -13,9 +13,11 @@ import type {
   Settings,
   Translation,
   TranslationGuide,
+  VisualResult,
 } from "../shared/types";
 import { defaultSettings, PAGE_LAYOUT_VERSION } from "../shared/types";
-import { layoutKey, guideKey } from "./content-key";
+import { layoutKey, guideKey, visualKey } from "./content-key";
+import { mergeVisualResult } from "../shared/visual-page";
 
 let db: DatabaseSync;
 export function openDatabase() {
@@ -296,9 +298,14 @@ export const loadPages = (id: string) => {
   const pages = readJSON<PageData[]>("SELECT data FROM pages WHERE documentId=?", id, []);
   return pages.map((page) => {
     const layout = loadPageLayout(id, page.page);
-    return layout?.applied && layout.page.layoutVersion === PAGE_LAYOUT_VERSION &&
+    let result = layout?.applied && layout.page.layoutVersion === PAGE_LAYOUT_VERSION &&
       (page.layoutVersion === PAGE_LAYOUT_VERSION || layout.rawKey === layoutKey(id, page))
       ? layout.page : page;
+    for (const region of result.visualRegions ?? []) {
+      const visual = loadVisualResult(visualKey(id,result.page,region));
+      if (visual) result=mergeVisualResult(result,visual);
+    }
+    return result;
   });
 };
 export function loadPageLayout(documentId: string, page: number) {
@@ -320,6 +327,10 @@ export const loadTranslation = (key: string) =>
     key,
     null,
   );
+export const loadVisualResult = (key: string) => readJSON<VisualResult | null>("SELECT data FROM translations WHERE key=?",key,null);
+export function saveVisualResult(key: string, result: VisualResult) {
+  db.prepare("INSERT OR REPLACE INTO translations VALUES (?,?)").run(key,JSON.stringify(result));
+}
 export const loadAppliedTranslation = (sourceKey: string) =>
   readJSON<Translation[] | null>(
     "SELECT t.data FROM applied_translations a JOIN translations t ON t.key=a.translationKey WHERE a.sourceKey=?",

@@ -5,10 +5,12 @@ import type {
   PDFPageProxy,
   TextItem,
 } from "pdfjs-dist/types/src/display/api";
-import { buildPage } from "./parse";
+import { buildPage, translationItems } from "./parse";
+import { withoutIconCatalogs } from "./iconCatalog";
 import { alignSentences } from "./sentenceAlignment";
-import type { PageData } from "../../shared/types";
+import type { PageData, Sentence, VisualRegion, VisualInput } from "../../shared/types";
 import { abortable } from "../../shared/abortable";
+import { detectVisualRegions, graphicalBounds, insideRegion } from "./visualRegions";
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export { pdfjs };
 export type { PDFDocumentProxy, PDFPageProxy };
@@ -34,13 +36,36 @@ export async function extractPage(
 ) {
   const page = await doc.getPage(number);
   const content = await page.getTextContent();
-  return buildPage(
+  const width = page.view[2]-page.view[0], height = page.view[3]-page.view[1];
+  const items = translationItems(withoutIconCatalogs(content.items.filter((item): item is TextItem => "str" in item)),width,height);
+  const fullText=buildPage(id,number,items,width,height).text;
+  const operators = await page.getOperatorList();
+  const visualRegions = detectVisualRegions(items, width, height, graphicalBounds(operators, pdfjs.OPS), page.view);
+  const body = buildPage(
     id,
     number,
-    content.items.filter((item): item is TextItem => "str" in item),
-    page.view[2] - page.view[0],
-    page.view[3] - page.view[1],
+    items.filter(item => !visualRegions.some(region=>insideRegion(item,region.box,width,height,page.view))),
+    width, height,
   );
+  const sentences = [...body.sentences];
+  for (const region of visualRegions) {
+    const [left,top,right,bottom]=region.box;
+    const placeholder: Sentence = {
+      id:`${id}:${number}:${region.id}`, documentId:id, paragraphId:`${number}:${region.id}`,
+      originalText:region.text || (region.kind==="table"?"[Table]":"[Figure]"),
+      kind:region.kind==="scan"?"figure":region.kind, confidence:"uncertain", visualRegionId:region.id,
+      sourceBox:region.box,
+      regions:[{page:number,boxes:[[page.view[0]+left*width,page.view[1]+(1-bottom)*height,page.view[0]+right*width,page.view[1]+(1-top)*height]]}],
+    };
+    const sameColumn = (s: Sentence) => {
+      const box=s.regions[0]?.boxes[0];
+      return box && (right-left>.6 || Math.abs(((box[0]+box[2])/2-page.view[0])/width-(left+right)/2)<.3);
+    };
+    let index=sentences.findIndex(s=>sameColumn(s) && 1-((s.regions[0]?.boxes[0]?.[3]??0)-page.view[1])/height>top);
+    if(index<0) { const last=sentences.findLastIndex(sameColumn); index=last<0?sentences.length:last+1; }
+    sentences.splice(index,0,placeholder);
+  }
+  return { ...body, text:fullText, sentences, visualVersion:1, visualRegions, sourceSize:[width,height] as [number,number], sourceOrigin:[page.view[0],page.view[1]] as [number,number] };
 }
 export async function renderPageImage(doc: PDFDocumentProxy, number: number, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(30_000);
@@ -73,4 +98,32 @@ export async function renderPageImage(doc: PDFDocumentProxy, number: number, sig
   } finally {
     renderSignal.removeEventListener("abort", cancel);
   }
+}
+
+export async function renderVisualInput(doc: PDFDocumentProxy, number: number, region: VisualRegion, signal: AbortSignal): Promise<VisualInput> {
+  const deadline=AbortSignal.any([signal,AbortSignal.timeout(30_000)]);
+  let task: ReturnType<PDFPageProxy["render"]> | undefined;
+  const cancel=()=>task?.cancel();
+  deadline.addEventListener("abort",cancel,{once:true});
+  try {
+    return await abortable(deadline,async()=>{
+      const page=await doc.getPage(number);
+      deadline.throwIfAborted();
+      const w=page.view[2]-page.view[0], h=page.view[3]-page.view[1];
+      const [left,top,right,bottom]=region.box;
+      const scale=Math.min(3,1400/Math.max((right-left)*w,(bottom-top)*h));
+      const viewport=page.getViewport({scale,rotation:0});
+      const rect=[...viewport.convertToViewportPoint(page.view[0]+left*w,page.view[1]+(1-bottom)*h),...viewport.convertToViewportPoint(page.view[0]+right*w,page.view[1]+(1-top)*h)];
+      const x=Math.min(rect[0],rect[2]), y=Math.min(rect[1],rect[3]);
+      const canvas=document.createElement("canvas");
+      canvas.width=Math.max(1,Math.ceil(Math.abs(rect[2]-rect[0])));
+      canvas.height=Math.max(1,Math.ceil(Math.abs(rect[3]-rect[1])));
+      try {
+        task=page.render({canvas,viewport,transform:[1,0,0,1,-x,-y]});
+        await task.promise;
+        deadline.throwIfAborted();
+        return {region,image:canvas.toDataURL("image/jpeg",.92)};
+      } finally { canvas.width=0; canvas.height=0; }
+    });
+  } finally { deadline.removeEventListener("abort",cancel); }
 }

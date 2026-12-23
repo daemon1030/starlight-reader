@@ -97,14 +97,16 @@ export async function documentGuide(req: TranslateRequest, infer: Infer, signal:
   return waitForGuide(flight, signal);
 }
 
-export async function reviewedPage(req: TranslateRequest, infer: Infer, signal: AbortSignal): Promise<PageData> {
+export async function reviewedPage(req: TranslateRequest, infer: Infer, signal: AbortSignal, persist = true): Promise<PageData> {
   if (req.page.layoutVersion === PAGE_LAYOUT_VERSION || !req.pageImage) return academicSentences(req.page);
   if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(req.pageImage) || req.pageImage.length > 20000000) throw new Error("페이지 이미지가 올바르지 않습니다.");
   const key = layoutKey(req.paper.id, req.page);
-  const cached = loadPageLayout(req.paper.id, req.page.page);
+  const cached = persist ? loadPageLayout(req.paper.id, req.page.page) : null;
   if (cached?.rawKey === key && cached.page.layoutVersion === PAGE_LAYOUT_VERSION) return academicSentences(cached.page);
   const raw = await infer(req.settings,
-    "Read the VISIBLE scientific PDF page image as the source of truth and reconstruct its English content in logical reading order. " +
+    (persist ? "Read the VISIBLE scientific PDF page image as the source of truth and reconstruct its English content in logical reading order. " :
+      "Read the VISIBLE cropped table, diagram, equation or scanned region only. Do not reconstruct the surrounding page or body. " +
+      "For diagrams preserve the graphic as a figure block and transcribe visible natural-language labels into separate caption blocks for translation. ") +
     "The extracted text is a noisy hint: it can contain hidden icon catalogues, interleaved speech bubbles, broken formulas and footers. " +
     "Ignore hidden resources, icon catalogues, decorative icons, page numbers, running headers and marginal watermarks. " +
     "Omit footnote callout symbols/numbers in authors and prose; keep meaningful footnote text without its leading marker. Preserve all section/equation numbers and mathematical superscripts. " +
@@ -133,7 +135,7 @@ export async function reviewedPage(req: TranslateRequest, infer: Infer, signal: 
     const box = b?.box;
     if (!kinds.includes(b?.kind) || typeof b.text !== "string" || b.text.length > 30000 ||
         !["high", "uncertain"].includes(b.confidence) || !box ||
-        !Object.values(box).every((n) => Number.isFinite(n) && n >= 0 && n <= 1) ||
+        ![box.left,box.top,box.right,box.bottom].every((n) => Number.isFinite(n) && n >= 0 && n <= 1) ||
         box.left >= box.right || box.top >= box.bottom) throw new Error("페이지 영역 정보가 유효하지 않습니다.");
     const originalText = b.text.trim() || (b.kind === "figure" ? "[Figure]" : "[Original region]");
     return {
@@ -152,6 +154,6 @@ export async function reviewedPage(req: TranslateRequest, infer: Infer, signal: 
   }
   const result = academicSentences({ ...req.page, sentences, text, layoutVersion: PAGE_LAYOUT_VERSION, sourceImage: req.pageImage, sourceSize: [width, height] });
   signal.throwIfAborted();
-  savePageLayout(req.paper.id, key, result);
+  if (persist) savePageLayout(req.paper.id, key, result);
   return result;
 }

@@ -2,7 +2,7 @@ import type { PageData, Sentence } from "./types";
 
 export function metadataIds(page: PageData): Set<string> {
   if (page.page !== 1) return new Set();
-  const abstract = page.sentences.findIndex(s => s.kind === "heading" && /^(?:abstract|초록|1\s+introduction)$/i.test(s.originalText.trim()));
+  const abstract = page.sentences.findIndex(s => /^(?:abstract|초록|1\s+introduction)(?=\s|[—:.–-]|$)/i.test(s.originalText.trim()));
   if (abstract < 1) return new Set();
   const front = page.sentences.slice(0, abstract);
   if (!front.some(s => /@|\b(?:university|institute|department|laboratory|lab|school)\b/i.test(s.originalText))) return new Set();

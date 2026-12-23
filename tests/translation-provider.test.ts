@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { TranslateRequest, Translation } from "../src/shared/types";
+import type { TranslateRequest, Translation, VisualRequest } from "../src/shared/types";
 import { defaultSettings, PAGE_EXTRACTION_VERSION } from "../src/shared/types";
 
 vi.mock("../src/main/auth", () => ({ apiKey: vi.fn(() => "test"), oauthToken: vi.fn(async () => "test") }));
@@ -7,10 +7,11 @@ vi.mock("../src/main/database", () => ({
   getPaper: vi.fn(), loadPages: vi.fn(), loadTranslation: vi.fn(), saveTranslation: vi.fn(),
   loadAppliedTranslation: vi.fn(), saveAppliedTranslation: vi.fn(),
   loadTranslationGuide: vi.fn(), saveTranslationGuide: vi.fn(), loadPageLayout: vi.fn(), savePageLayout: vi.fn(),
+  loadVisualResult: vi.fn(), saveVisualResult: vi.fn(),
 }));
-import { cachedTranslations, cancel, chat, translate } from "../src/main/providers";
+import { cachedTranslations, cancel, chat, translate, translateVisuals } from "../src/main/providers";
 import { apiKey, oauthToken } from "../src/main/auth";
-import { loadPages, loadTranslation, saveTranslation, loadAppliedTranslation, saveAppliedTranslation, loadTranslationGuide } from "../src/main/database";
+import { loadPages, loadTranslation, saveTranslation, loadAppliedTranslation, saveAppliedTranslation, loadTranslationGuide, loadVisualResult, saveVisualResult } from "../src/main/database";
 
 beforeEach(() => {
   vi.mocked(apiKey).mockReturnValue("test");
