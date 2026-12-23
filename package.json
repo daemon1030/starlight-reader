@@ -10,6 +10,7 @@
     "preview": "electron-vite preview",
     "test": "vitest run",
     "test:e2e": "npm run build && playwright test",
+    "release": "node scripts/release.cjs",
     "package:mac": "npm run build && electron-builder --mac --publish never",
     "package:win": "npm run build && electron-builder --win --publish never",
     "release:win": "npm run build && electron-builder --win --x64 --publish always",
@@ -41,6 +42,7 @@
     "electron": "^45.8.2",
     "electron-builder": "^26.0.0",
     "electron-vite": "^6.0.0",
+    "js-yaml": "^4.3.3",
     "typescript": "^5.9.0",
     "vite": "^7.0.0",
     "vitest": "^3.2.0"
@@ -69,7 +71,10 @@
       "package.json"
     ],
     "mac": {
-      "target": ["dmg", "zip"],
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "category": "public.app-category.productivity"
     },
     "win": {
