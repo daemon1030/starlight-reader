@@ -495,7 +495,7 @@ export default function App() {
       {},
     ),
     [translationProgress, setTranslationProgress] = useState<Record<number, {
-      phase: "guide" | "layout" | "translation";
+      phase: "image" | "guide" | "layout" | "translation";
       items: Translation[];
       completed: number;
       total?: number;
@@ -1195,6 +1195,7 @@ export default function App() {
     let stopped = false;
     const ownRequests = new Map<number, string>();
     const subscriptions = new Set<() => void>();
+    const imageRequests = new Set<AbortController>();
     const automatic =
       !translateAll && settings.mode === "current"
         ? [translationPage]
@@ -1246,7 +1247,7 @@ export default function App() {
               };
               let canShowNew = true;
               const partial = new Map<string, Translation>();
-              const initialProgress = { phase: "layout" as const, items: oldTranslations ?? [], completed: 0, total: entry.sentences.length };
+              const initialProgress = { phase: "image" as const, items: oldTranslations ?? [], completed: 0, total: entry.sentences.length };
               setTranslationProgress((current) => ({ ...current, [number]: initialProgress }));
               const unsubscribeTranslation = api.onTranslation((event) => {
                 if (stopped || event.requestId !== requestId) return;
@@ -1263,9 +1264,12 @@ export default function App() {
                 setTranslationProgress((current) => ({ ...current, [number]: { phase: "translation", items: [...merged.values()], completed: partial.size, total: reviewedEntry.sentences.length } }));
               });
               subscriptions.add(unsubscribeTranslation);
+              const imageController = new AbortController();
+              imageRequests.add(imageController);
               try {
                 const image = settings.provider !== "mock" && !entry.layoutVersion
-                  ? await renderPageImage(doc, number) : {};
+                  ? await renderPageImage(doc, number, imageController.signal) : {};
+                imageRequests.delete(imageController);
                 if (stopped) return;
                 const result = await api.translate({
                   requestId,
@@ -1289,6 +1293,7 @@ export default function App() {
               } catch (error) {
                 if (!stopped) setPageTranslationError(number, errorText(error));
               } finally {
+                imageRequests.delete(imageController);
                 unsubscribeTranslation();
                 subscriptions.delete(unsubscribeTranslation);
                 if (!stopped) setTranslationProgress((current) => {
@@ -1316,6 +1321,7 @@ export default function App() {
     return () => {
       stopped = true;
       clearTimeout(timer);
+      for (const controller of imageRequests) controller.abort();
       for (const unsubscribe of subscriptions) unsubscribe();
       setTranslationProgress({});
       for (const [number, requestId] of ownRequests) {

@@ -13,6 +13,7 @@ import { apiKey, oauthToken } from "./auth";
 import { translationStream } from "./translation-stream";
 import { PAGE_EXTRACTION_VERSION } from "../shared/types";
 import { documentGuide, reviewedPage } from "./academic-translation";
+import { abortable } from "../shared/abortable";
 import { academicInstructions, keepOriginal, prepareSentence } from "./translation-policy";
 import {
   getPaper,
@@ -31,26 +32,34 @@ async function credential(provider: Provider) {
 }
 export async function listModels(
   provider: Provider,
+  signal?: AbortSignal,
 ): Promise<{ id: string; label: string }[]> {
   if (provider === "mock") return [{ id: "mock", label: "개발용 데모" }];
-  const res = await fetch("https://api.openai.com/v1/models", {
-    headers: { Authorization: `Bearer ${await credential(provider)}` },
+  const deadline = AbortSignal.timeout(30_000);
+  const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  return abortable(requestSignal, async () => {
+    const token = await credential(provider);
+    requestSignal.throwIfAborted();
+    const res = await fetch("https://api.openai.com/v1/models", {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: requestSignal,
+    });
+    if (!res.ok) throw new Error(`모델 목록 요청 실패 (${res.status})`);
+    const data = (await res.json()) as {
+      models?: { slug: string; display_name: string; visibility: string }[];
+      data?: { id: string }[];
+    };
+    return (
+      data.models
+        ?.filter((m) => m.visibility === "list")
+        .map((m) => ({ id: m.slug, label: m.display_name })) ||
+      data.data
+        ?.filter((m) => /^gpt-|^o[1-9]/.test(m.id))
+        .map((m) => ({ id: m.id, label: m.id }))
+        .sort((a, b) => a.id.localeCompare(b.id)) ||
+      []
+    );
   });
-  if (!res.ok) throw new Error(`모델 목록 요청 실패 (${res.status})`);
-  const data = (await res.json()) as {
-    models?: { slug: string; display_name: string; visibility: string }[];
-    data?: { id: string }[];
-  };
-  return (
-    data.models
-      ?.filter((m) => m.visibility === "list")
-      .map((m) => ({ id: m.slug, label: m.display_name })) ||
-    data.data
-      ?.filter((m) => /^gpt-|^o[1-9]/.test(m.id))
-      .map((m) => ({ id: m.id, label: m.id }))
-      .sort((a, b) => a.id.localeCompare(b.id)) ||
-    []
-  );
 }
 async function infer(
   settings: Settings,
@@ -61,8 +70,9 @@ async function infer(
   schema?: unknown,
 ) {
   const timeout = AbortSignal.timeout(180000);
+  const requestSignal = AbortSignal.any([signal, timeout]);
   try {
-    return await inferRequest(settings, instructions, input, AbortSignal.any([signal, timeout]), onDelta, schema);
+    return await abortable(requestSignal, () => inferRequest(settings, instructions, input, requestSignal, onDelta, schema));
   } catch (error) {
     if (timeout.aborted && !signal.aborted) throw new Error("AI 응답이 3분 안에 완료되지 않았습니다. 기존 번역은 유지됩니다. 다시 시도하세요.");
     throw error;
@@ -77,7 +87,9 @@ async function inferRequest(
   schema?: unknown,
 ) {
   const token = await credential(settings.provider);
-  const model = settings.model || (await listModels(settings.provider))[0]?.id;
+  signal.throwIfAborted();
+  const model = settings.model || (await listModels(settings.provider, signal))[0]?.id;
+  signal.throwIfAborted();
   if (!model) throw new Error("사용할 AI 모델을 선택하세요.");
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
@@ -117,6 +129,8 @@ async function inferRequest(
   if (!response.body) throw new Error("AI 응답 스트림이 없습니다.");
   const reader = response.body.getReader(),
     decoder = new TextDecoder();
+  const cancelReader = () => { void reader.cancel(signal.reason).catch(() => {}); };
+  signal.addEventListener("abort", cancelReader, { once: true });
   let buffer = "",
     output = "",
     completed = false;
@@ -146,17 +160,23 @@ async function inferRequest(
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       let i: number;
-      while ((i = buffer.indexOf("\n")) >= 0) {
+      while (!completed && (i = buffer.indexOf("\n")) >= 0) {
         processLine(buffer.slice(0, i));
         buffer = buffer.slice(i + 1);
       }
+      if (completed) break;
     }
-    buffer += decoder.decode();
-    if (buffer) processLine(buffer);
+    if (!completed) {
+      buffer += decoder.decode();
+      if (buffer) processLine(buffer);
+    }
+    signal.throwIfAborted();
     if (!completed) throw new Error("AI 응답이 완료되지 않았습니다.");
     return output;
   } finally {
-    await reader.cancel().catch(() => {});
+    signal.removeEventListener("abort", cancelReader);
+    // Completion is the protocol boundary; do not wait for the server to close HTTP.
+    void reader.cancel().catch(() => {});
   }
 }
 const translationSchema = {

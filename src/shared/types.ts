@@ -131,7 +131,7 @@ export interface TranslationEvent {
   requestId: string;
   sentence?: Translation;
   page?: PageData;
-  phase?: "guide" | "layout" | "translation";
+  phase?: "image" | "guide" | "layout" | "translation";
 }
 export const defaultSettings: Settings = {
   provider: "mock",

@@ -16,10 +16,13 @@ test("reconstructs dialogue, tables and math, commits atomically and restores th
     const screen = await application.firstWindow();
     await expect(screen.getByRole("button", { name: "PDF 열기", exact: true }).last()).toBeVisible();
     await application.evaluate(() => {
-      const stream = (value: unknown) => new Response(new TextEncoder().encode(
-        `data: ${JSON.stringify({ type:"response.output_text.delta", delta:JSON.stringify(value) })}\n\n` +
-        `data: ${JSON.stringify({ type:"response.completed" })}\n\n`,
-      ));
+      // Keep the transport open after completion: the app must advance by the SSE event.
+      const stream = (value: unknown) => new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          `data: ${JSON.stringify({ type:"response.output_text.delta", delta:JSON.stringify(value) })}\n\n` +
+          `data: ${JSON.stringify({ type:"response.completed" })}\n\n`,
+        ));
+      } }));
       globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
         const request = JSON.parse(String(init?.body ?? "{}"));
         if (String(request.instructions).startsWith("Create a concise document-specific")) return stream({

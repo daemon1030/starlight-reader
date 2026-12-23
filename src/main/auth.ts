@@ -93,6 +93,7 @@ async function exchange(params: Record<string, string>): Promise<Tokens> {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ ...params, resource }),
+    signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok)
     throw new Error(`OAuth 토큰 요청 실패 (${response.status})`);

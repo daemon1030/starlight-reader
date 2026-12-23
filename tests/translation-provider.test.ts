@@ -2,16 +2,21 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TranslateRequest, Translation } from "../src/shared/types";
 import { defaultSettings, PAGE_EXTRACTION_VERSION } from "../src/shared/types";
 
-vi.mock("../src/main/auth", () => ({ apiKey: async () => "test", oauthToken: async () => "test" }));
+vi.mock("../src/main/auth", () => ({ apiKey: vi.fn(() => "test"), oauthToken: vi.fn(async () => "test") }));
 vi.mock("../src/main/database", () => ({
   getPaper: vi.fn(), loadPages: vi.fn(), loadTranslation: vi.fn(), saveTranslation: vi.fn(),
   loadAppliedTranslation: vi.fn(), saveAppliedTranslation: vi.fn(),
   loadTranslationGuide: vi.fn(), saveTranslationGuide: vi.fn(), loadPageLayout: vi.fn(), savePageLayout: vi.fn(),
 }));
 import { cachedTranslations, cancel, chat, translate } from "../src/main/providers";
+import { apiKey, oauthToken } from "../src/main/auth";
 import { loadPages, loadTranslation, saveTranslation, loadAppliedTranslation, saveAppliedTranslation, loadTranslationGuide } from "../src/main/database";
 
-beforeEach(() => { vi.mocked(loadTranslationGuide).mockReturnValue({ summary: "Test", terms: [], preserve: [] }); });
+beforeEach(() => {
+  vi.mocked(apiKey).mockReturnValue("test");
+  vi.mocked(oauthToken).mockResolvedValue("test");
+  vi.mocked(loadTranslationGuide).mockReturnValue({ summary: "Test", terms: [], preserve: [] });
+});
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
@@ -27,13 +32,16 @@ const request: TranslateRequest = {
 
 function response() {
   let controller: ReadableStreamDefaultController<Uint8Array>;
-  const body = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
-  const send = (event: unknown) => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+  let closed = false;
+  const cancelled = vi.fn(() => { closed = true; });
+  const body = new ReadableStream<Uint8Array>({ start(c) { controller = c; }, cancel: cancelled });
+  const send = (event: unknown) => { if (!closed) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)); };
   vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
   return {
     delta: (delta: string) => send({ type: "response.output_text.delta", delta }),
-    finish: () => { send({ type: "response.completed" }); controller.close(); },
+    finish: () => { if (!closed) { send({ type: "response.completed" }); controller.close(); closed = true; } },
     fail: () => controller.error(new Error("connection lost")),
+    cancelled,
   };
 }
 
@@ -48,6 +56,48 @@ it("delivers partial results before completion and only caches a complete page",
   server.finish();
   expect(await pending).toEqual([{ id: "one", text: "첫 문장" }, { id: "two", text: "둘째 문장" }]);
   expect(saveTranslation).toHaveBeenCalledTimes(1);
+});
+
+it("finishes when the completion event arrives even if the HTTP stream remains open", async () => {
+  let source!: ReadableStreamDefaultController<Uint8Array>;
+  const cancelled = vi.fn();
+  const body = new ReadableStream<Uint8Array>({ start(c) { source = c; }, cancel: cancelled });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+  let result: Translation[] | undefined;
+  const pending = translate(request).then(value => { result = value; return value; });
+  source.enqueue(new TextEncoder().encode(
+    `data: ${JSON.stringify({ type: "response.output_text.delta", delta: '{"translations":[{"id":"s0","text":"첫 문장"},{"id":"s1","text":"둘째 문장"}]}' })}\n\n` +
+    'data: {"type":"response.completed"}\n\n',
+  ));
+  try {
+    await vi.waitFor(() => expect(result).toHaveLength(2), { timeout: 300 });
+    expect(cancelled).toHaveBeenCalled();
+  } finally {
+    if (!cancelled.mock.calls.length) source.close();
+    await pending;
+  }
+});
+
+it("times out during authentication before any response request is sent", async () => {
+  const timeout = new AbortController();
+  const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+  let releaseAuth!: (token: string) => void;
+  vi.mocked(oauthToken).mockImplementationOnce(() => new Promise(resolve => { releaseAuth = resolve; }));
+  const fetch = vi.fn(async () => new Response('data: {"type":"response.completed"}\n\n'));
+  vi.stubGlobal("fetch", fetch);
+  let error: Error | undefined;
+  const pending = translate({ ...request, settings: { ...request.settings, provider: "chatgpt" } }).catch(reason => { error = reason; });
+  try {
+    await vi.waitFor(() => expect(oauthToken).toHaveBeenCalled());
+    timeout.abort(new DOMException("Timed out", "TimeoutError"));
+    await vi.waitFor(() => expect(error?.message).toContain("3분"), { timeout: 300 });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(saveTranslation).not.toHaveBeenCalled();
+  } finally {
+    releaseAuth("test");
+    await pending;
+    timer.mockRestore();
+  }
 });
 
 it("does not cache partial output when the stream fails", async () => {
@@ -73,6 +123,7 @@ it("ignores late sentences after cancellation", async () => {
   server.delta('{"id":"two","text":"둘째 문장"}]}');
   server.finish();
   await cancelled;
+  expect(server.cancelled).toHaveBeenCalled();
   expect(sentences).toHaveLength(1);
   expect(saveTranslation).not.toHaveBeenCalled();
 });

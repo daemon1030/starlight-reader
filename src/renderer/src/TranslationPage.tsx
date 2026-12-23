@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { CircleAlert, Languages, Loader2, Play, RefreshCw } from "lucide-react";
 import type { PageData, Sentence, Translation } from "../../shared/types";
 import { AcademicBlock } from "./AcademicBlock";
@@ -54,7 +54,7 @@ interface Props {
   translating: boolean;
   completed?: number;
   progressTotal?: number;
-  phase?: "guide" | "layout" | "translation";
+  phase?: "image" | "guide" | "layout" | "translation";
   error?: string;
   hover: string;
   onHover(id: string): void;
@@ -77,6 +77,14 @@ export function TranslationPage({
   onTranslate,
   onTranslateAll,
 }: Props) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    setElapsed(0);
+    if (!translating) return;
+    const started = Date.now();
+    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [translating, phase]);
   const translated = Boolean(translations?.length);
   const translationMap = new Map(
     translations?.map((item) => [item.id, item.text]) ?? [],
@@ -141,7 +149,8 @@ export function TranslationPage({
       ) : null}
       {translating && (
         <div className="translation-progress" role="status">
-          <Loader2 size={20} className="spin" /> {phase === "guide" ? "논문 용어 정리 중" : phase === "layout" ? "페이지 구조 확인 중" : "번역 중"}
+          <Loader2 size={20} className="spin" /> {phase === "image" ? "페이지 이미지 준비 중" : phase === "guide" ? "논문 용어 정리 중" : phase === "layout" ? "페이지 구조 확인 중" : "번역 중"}
+          {elapsed > 0 && <span aria-hidden="true">· {elapsed}초 경과</span>}
           {data && phase === "translation" && ` (${completed}/${progressTotal ?? data.sentences.length}문장)`}
         </div>
       )}
