@@ -1,10 +1,19 @@
 import { expect, it } from "vitest";
 import { detectVisualRegions, graphicalBounds, insideRegion } from "../src/renderer/src/visualRegions";
 import type { TextFragment } from "../src/renderer/src/parse";
-import { bodyPage, mergeVisualResult } from "../src/shared/visual-page";
+import { bodyPage, mergeVisualResult, isFigureContent, needsVisualTranslation } from "../src/shared/visual-page";
 import type { PageData, VisualResult } from "../src/shared/types";
 
 const text=(str:string,x:number,y:number,width=60):TextFragment=>({str,width,height:10,transform:[10,0,0,10,x,y]});
+it("hides cached figure labels while keeping the surrounding caption and table text",()=>{
+  const page:PageData={page:1,text:"",sentences:[],visualRegions:[{id:"fig",kind:"figure",box:[.1,.1,.8,.5],text:"Axis"},{id:"tab",kind:"table",box:[.1,.7,.8,.9],text:"Model"}]};
+  const sentence={id:"label",documentId:"p",paragraphId:"a",originalText:"Axis",regions:[]};
+  expect(isFigureContent(page,{...sentence,visualRegionId:"fig"})).toBe(true);
+  expect(isFigureContent(page,{...sentence,sourceBox:[.2,.2,.4,.3]})).toBe(true);
+  expect(isFigureContent(page,{...sentence,kind:"caption",sourceBox:[.1,.55,.8,.6]})).toBe(false);
+  expect(isFigureContent(page,{...sentence,visualRegionId:"tab"})).toBe(false);
+  expect(page.visualRegions!.filter(needsVisualTranslation).map(r=>r.id)).toEqual(["tab"]);
+});
 it("isolates aligned numeric tables while leaving surrounding prose and captions in the body",()=>{
   const body=text("The method improves accuracy.",60,740,230);
   const caption=text("Table 1. Evaluation results.",60,680,220);
@@ -21,6 +30,14 @@ it("does not mistake two prose columns or a page background for a table or figur
 });
 it("recognizes a one-row table with aligned named headers",()=>{
   expect(detectVisualRegions([text("Model",60,650),text("Score",200,650,40),text("Baseline",60,630),text("0.8",200,630,20)],612,792,[])).toHaveLength(1);
+});
+it("keeps prose with inline math in the body and detects a separate display equation",()=>{
+  const prose=text("The value x=1 is fixed.",60,350,180), formula=text("x + y = 1",60,300,100);
+  const regions=detectVisualRegions([prose,formula],612,792,[]);
+  expect(regions).toHaveLength(1);
+  expect(regions[0].kind).toBe("equation");
+  expect(insideRegion(prose,regions[0].box,612,792)).toBe(false);
+  expect(insideRegion(formula,regions[0].box,612,792)).toBe(true);
 });
 it("detects embedded graphics and reserves full-page OCR for image-only scans",()=>{
   const items=[text("A body sentence that can be translated now.",50,740,260)];

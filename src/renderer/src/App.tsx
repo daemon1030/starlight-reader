@@ -52,6 +52,7 @@ import { openPdf, extractPage, renderVisualInput, alignPage, type PDFDocumentPro
 import {
   defaultSettings,
   PAGE_EXTRACTION_VERSION,
+  PAGE_LAYOUT_VERSION,
   type AuthStatus,
   type ChatSession,
   type Message,
@@ -66,7 +67,7 @@ import {
   type VisualResult,
 } from "../../shared/types";
 import { taskQueue } from "../../shared/task-queue";
-import { mergeVisualResult, bodyPage } from "../../shared/visual-page";
+import { mergeVisualResult, bodyPage, needsVisualTranslation } from "../../shared/visual-page";
 const api = window.folio;
 const paperTabMime = "application/x-folio-paper-tab";
 const sidebarSections = [
@@ -378,13 +379,16 @@ function SettingsDialog({
           </label>
           <label>
             동시 번역 페이지 수
-            <select aria-label="동시 번역 페이지 수"
-              value={settings.translationConcurrency ?? 3}
-              onChange={(e) => update({ translationConcurrency: Number(e.target.value) })}>
-              {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}페이지{n === 3 ? " (권장)" : ""}</option>)}
-            </select>
+            <input aria-label="동시 번역 페이지 수" type="number" min="1" step="1"
+              defaultValue={settings.translationConcurrency ?? 3}
+              onBlur={(e) => {
+                const count = e.currentTarget.valueAsNumber;
+                if (Number.isSafeInteger(count) && count >= 1) update({ translationConcurrency: count });
+                else e.currentTarget.value = String(settings.translationConcurrency ?? 3);
+              }}
+              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
           </label>
-          <p className="hint">본문은 바로 번역하고 표·이미지는 별도로 분석합니다. 결과는 완성되는 부분부터 저장합니다.</p>
+          <p className="hint">1 이상의 정수를 입력한 뒤 Enter를 누르면 적용됩니다. 예: 10을 입력하면 최대 10페이지를 동시에 번역합니다. 페이지마다 따로 요청하며, 한 페이지가 끝나면 다음 페이지를 바로 시작합니다. 표·이미지는 별도로 분석합니다.</p>
           <label>
             번역 용어 사전
             <textarea
@@ -1006,7 +1010,7 @@ export default function App() {
       setChatSessions(savedSessions);
       activateChatSession(selectedSession?.id ?? null, savedMessages);
       const cache = Object.fromEntries(saved
-        .filter((item) => item.extractionVersion === PAGE_EXTRACTION_VERSION && (item.layoutVersion || item.visualVersion === 1))
+        .filter((item) => item.layoutVersion === PAGE_LAYOUT_VERSION || (item.extractionVersion === PAGE_EXTRACTION_VERSION && item.visualVersion === 1))
         .map((item) => [item.page, item]));
       setPages(cache);
       pagesRef.current = cache;
@@ -1239,7 +1243,7 @@ export default function App() {
               const force=forceAll || (manual && forceTranslation);
               const previousTranslations=translationRef.current[number];
               const bodyCached=previousTranslations && bodyPage(entry).sentences.every(s=>previousTranslations.some(t=>t.id===s.id));
-              const visualsCached=settings.provider==="mock" || !(entry.visualRegions??[]).some(r=>!entry.completedVisualRegions?.includes(r.id));
+              const visualsCached=settings.provider==="mock" || !(entry.visualRegions??[]).some(r=>needsVisualTranslation(r) && !entry.completedVisualRegions?.includes(r.id));
               if (
                 (!entry.sentences.length && !entry.visualRegions?.length) ||
                 (bodyCached && visualsCached && !force) ||
@@ -1252,7 +1256,7 @@ export default function App() {
               activeRequests.current.set(number, requestId);
               let reviewedEntry = entry;
               const oldTranslations = translationRef.current[number];
-              const visualTargets=settings.provider==="mock"?[]:(entry.visualRegions??[]).filter(r=>force || !entry.completedVisualRegions?.includes(r.id));
+              const visualTargets=settings.provider==="mock"?[]:(entry.visualRegions??[]).filter(r=>needsVisualTranslation(r) && (force || !entry.completedVisualRegions?.includes(r.id)));
               let visualPending=visualTargets.length, bodyFinished=false;
               const committed=new Map((oldTranslations??[]).map(t=>[t.id,t]));
               const partial=new Map<string,Translation>();
@@ -1355,7 +1359,8 @@ export default function App() {
               await body;
             }
           };
-          const concurrency = Math.max(1, Math.min(4, Math.floor(settings.translationConcurrency ?? 3) || 3));
+          const configuredConcurrency = settings.translationConcurrency ?? 3;
+          const concurrency = Number.isSafeInteger(configuredConcurrency) && configuredConcurrency >= 1 ? configuredConcurrency : 3;
           await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
           await Promise.all(pageCompletions);
           if (!stopped) {

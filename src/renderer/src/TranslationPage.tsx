@@ -2,6 +2,8 @@ import { Fragment, useEffect, useState } from "react";
 import { CircleAlert, Languages, Loader2, Play, RefreshCw } from "lucide-react";
 import type { PageData, Sentence, Translation } from "../../shared/types";
 import { AcademicBlock } from "./AcademicBlock";
+import { hasLanguageText } from "../../shared/visual-text";
+import { isFigureContent } from "../../shared/visual-page";
 
 interface ActionsProps {
   onTranslate(): void;
@@ -113,8 +115,10 @@ export function TranslationPage({
       )}
       {translated && data ? (
         data.sentences.map((sentence, i) => {
+          const originalEquation=sentence.kind==="equation" && Boolean(sentence.sourceImage || (data.sourceImage && sentence.sourceBox));
           const text = translationMap.get(sentence.id) ?? (sentence.visualRegionId ? sentence.originalText : undefined);
-          if (!text || /^[\s*_`]+$/.test(sentence.originalText)) return null;
+          if (!text || isFigureContent(data,sentence) || (sentence.kind!=="equation" && !hasLanguageText(sentence.originalText)) || sentence.kind==="figure" || (sentence.confidence==="uncertain"&&!originalEquation) ||
+            (sentence.visualRegionId&&!data.completedVisualRegions?.includes(sentence.visualRegionId)&&!originalEquation)) return null;
           return (
             <Fragment key={sentence.id}>
               {i > 0 &&
@@ -130,7 +134,7 @@ export function TranslationPage({
                 onMouseLeave={() => onHover("")}
                 onClick={() => onSentence(sentence, number)}
               >
-                {sentence.kind ? <AcademicBlock sentence={sentence} text={text} data={data} /> : <span>{text}{" "}</span>}
+                <AcademicBlock sentence={sentence} text={text} data={data} />
               </div>
             </Fragment>
           );

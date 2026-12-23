@@ -87,7 +87,8 @@ export function detectVisualRegions(items: TextFragment[], width: number, height
   }
   for (let i=0;i<rows.length;i++) {
     const line=rows[i].items.map(f=>f.str).join(" ");
-    if (!consumed.has(i) && /[=∑∫]/.test(line) && (line.match(/[A-Za-z]{3,}/g)?.length??0)<4 && line.length<160) {
+    const proseWords=(line.match(/[A-Za-z]{3,}/g)??[]).filter(word=>!/^(?:sin|cos|tan|log|exp|lim|max|min|arg|sum|prod|frac|sqrt|left|right|mathbb|mathbf|mathrm)$/i.test(word));
+    if (!consumed.has(i) && /[=∑∫]/.test(line) && proseWords.length<=1 && line.length<160) {
       candidates.push({kind:"equation",box:normalize(rows[i].items.map(fragmentBox).reduce(union))});
     }
   }

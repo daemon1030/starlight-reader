@@ -1820,6 +1820,11 @@ select:focus-visible {
 .translated-sentence { display: inline; }
 .translated-sentence:has(.academic-block), .translated-sentence:has(.academic-original) { display: block; }
 .academic-block { display: block; margin: 0 0 18px; line-height: 1.85; }
+.academic-equation { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 12px 0; }
+.equation-original { display: block; max-width: calc(100% - 76px); height: auto; flex-shrink: 1; }
+.equation-copy { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); background: transparent; font-size: 12px; cursor: pointer; }
+.equation-copy:disabled { opacity: .45; cursor: default; }
+.equation-copy:hover:not(:disabled) { color: var(--text); }
 .academic-content p { margin: 0 0 10px; }
 .translated-sentence:has(.academic-heading) { display: flex; flex-direction: column; }
 .academic-heading { font-weight: 700; font-size: 1.12em; margin: 28px 0 0; }

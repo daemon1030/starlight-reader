@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { Check, Copy } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -5,6 +7,7 @@ import rehypeKatex from "rehype-katex";
 import type { PageData, Sentence } from "../../shared/types";
 import { normalizeMathMarkdown, validMathMarkdown } from "../../shared/math-markdown";
 import { originalContent } from "../../shared/original-content";
+import { hasLanguageText, tableTextPairs } from "../../shared/visual-text";
 
 function Markdown({ text, inline = false }: { text: string; inline?: boolean }) {
   return <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]}
@@ -12,36 +15,43 @@ function Markdown({ text, inline = false }: { text: string; inline?: boolean }) 
     skipHtml components={{ img: () => null, a: ({ children }) => <span>{children}</span>,
       ...(inline ? { p: ({ children }: { children?: React.ReactNode }) => <span>{children}</span> } : {}) }}>{normalizeMathMarkdown(text)}</ReactMarkdown>;
 }
-function OriginalRegion({ sentence, data }: { sentence: Sentence; data: PageData }) {
+function EquationBlock({sentence,data}:{sentence:Sentence;data:PageData}) {
+  const [status,setStatus]=useState<"idle"|"copied"|"error">("idle");
   const image=sentence.sourceImage??data.sourceImage;
-  const box=sentence.sourceImage?sentence.imageBox:sentence.sourceBox;
-  const size=sentence.imageSize??data.sourceSize;
-  if (!image || !box || !size) return <pre>{sentence.originalText}</pre>;
-  const [left, top, right, bottom] = box;
-  const width = right - left, height = bottom - top;
-  return <div className="original-region" style={{ aspectRatio: `${width * size[0]} / ${height * size[1]}` }}>
-    <img alt={sentence.kind === "equation" ? "원문 수식" : sentence.kind === "table" ? "원문 표" : "원문 영역"}
-      src={image} style={{ width: `${100 / width}%`, left: `${-100 * left / width}%`, top: `${-100 * top / height}%` }} />
+  const box=sentence.sourceImage?(sentence.imageBox??[0,0,1,1]):sentence.sourceBox;
+  const size=sentence.sourceImage?sentence.imageSize:data.sourceSize;
+  const copyable=sentence.confidence!=="uncertain" && validMathMarkdown(sentence.originalText,true);
+  if(!image && !copyable) return null;
+  const [w,h]=size??[612,792], [left,top,right,bottom]=box??[0,0,1,1];
+  return <div className="academic-block academic-equation">
+    {image ? <svg className="equation-original" role="img" aria-label="원본 수식"
+      viewBox={`${left*w} ${top*h} ${(right-left)*w} ${(bottom-top)*h}`} width={(right-left)*w}>
+      <image href={image} width={w} height={h} />
+    </svg> : <Markdown text={sentence.originalText} />}
+    <button className="equation-copy" aria-label="수식 LaTeX 복사" disabled={!copyable}
+      title={copyable?"수식 LaTeX 복사":"수식을 정확히 인식한 후 복사할 수 있습니다"}
+      onClick={async event=>{
+        event.stopPropagation();
+        try { await navigator.clipboard.writeText(sentence.originalText); setStatus("copied"); }
+        catch { setStatus("error"); }
+      }}>
+      {status==="copied"?<Check size={14}/>:<Copy size={14}/>}
+      <span>{status==="copied"?"복사됨":status==="error"?"복사 실패":"복사"}</span>
+    </button>
   </div>;
 }
 export function AcademicBlock({ sentence, text, data }: { sentence: Sentence; text: string; data: PageData }) {
-  if(sentence.visualRegionId && !data.completedVisualRegions?.includes(sentence.visualRegionId)) return <div className="academic-original">
-    <p className="source-notice">표·이미지 원문 · 본문과 별도로 분석합니다.</p>
-    <OriginalRegion sentence={sentence} data={data} />
-  </div>;
+  if(sentence.kind==="equation") return <EquationBlock sentence={sentence} data={data} />;
+  if(sentence.visualRegionId && !data.completedVisualRegions?.includes(sentence.visualRegionId)) return null;
+  if(sentence.kind==="figure"||!hasLanguageText(sentence.originalText)) return null;
   if (originalContent(sentence, data)) text = sentence.originalText;
-  const fallback = sentence.confidence === "uncertain" ||
-    (sentence.kind === "equation" && !validMathMarkdown(text, true));
-  if (sentence.kind === "figure" || fallback) return <div className="academic-original">
-    {fallback && <p className="source-notice">인식이 불확실한 영역은 원문으로 표시합니다.</p>}
-    <OriginalRegion sentence={sentence} data={data} />
-  </div>;
+  const fallback = sentence.confidence === "uncertain";
+  if (fallback) return null;
+  if(sentence.kind==="table") return <div className="academic-block academic-visual-text">{tableTextPairs(sentence.originalText,text).map((label,index)=>(
+    <div key={index}><Markdown text={label.text} /></div>
+  ))}</div>;
   return <div className={`academic-block academic-${sentence.kind ?? "paragraph"}`}>
     {sentence.kind === "dialogue" && text !== sentence.originalText && <blockquote className="dialogue-original" lang="en"><Markdown text={sentence.originalText} /></blockquote>}
     <div className="academic-content"><Markdown text={text} inline={sentence.kind === "paragraph"} />{sentence.kind === "paragraph" ? " " : null}</div>
-    {(sentence.kind === "table" || sentence.kind === "equation") && (sentence.sourceImage || data.sourceImage) &&
-      <details className="original-toggle" onClick={(e) => e.stopPropagation()}><summary>{sentence.kind === "table" ? "원문 표 보기" : "원문 수식 보기"}</summary>
-        <OriginalRegion sentence={sentence} data={data} />
-      </details>}
   </div>;
 }

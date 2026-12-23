@@ -54,7 +54,7 @@ export interface PageData {
   visualRegions?: VisualRegion[];
   completedVisualRegions?: string[];
 }
-export const PAGE_EXTRACTION_VERSION = 3;
+export const PAGE_EXTRACTION_VERSION = 4;
 export interface Paper {
   id: string;
   title: string;

@@ -12,7 +12,7 @@ import type {
 } from "../shared/types";
 import { apiKey, oauthToken } from "./auth";
 import { translationStream } from "./translation-stream";
-import { PAGE_EXTRACTION_VERSION } from "../shared/types";
+import { PAGE_EXTRACTION_VERSION, PAGE_LAYOUT_VERSION } from "../shared/types";
 import { reviewedPage } from "./academic-translation";
 import { abortable } from "../shared/abortable";
 import { academicInstructions, keepOriginal, prepareSentence } from "./translation-policy";
@@ -28,6 +28,7 @@ import {
 import { bodyPage } from "../shared/visual-page";
 import { visualKey } from "./content-key";
 import { academicSentences } from "../shared/academic-sentences";
+import { visualTextSentences } from "../shared/visual-text";
 const active = new Map<string, AbortController>();
 export function cancel(id: string) {
   active.get(id)?.abort();
@@ -248,7 +249,7 @@ export function cachedTranslations(
 ): Record<number, Translation[]> {
   const result: Record<number, Translation[]> = {};
   for (const page of loadPages(documentId)) {
-    if (page.extractionVersion !== PAGE_EXTRACTION_VERSION) continue;
+    if (page.extractionVersion !== PAGE_EXTRACTION_VERSION && page.layoutVersion !== PAGE_LAYOUT_VERSION) continue;
     const cached = savedPageTranslation(documentId, page, settings);
     const visual=(page.visualRegions??[]).flatMap(region=>loadVisualResult(visualKey(documentId,page.page,region))?.translations??[]);
     if (cached || visual.length) result[page.page] = [...(cached??[]),...visual];
@@ -386,6 +387,10 @@ export async function translateVisuals(req: VisualRequest, onResult?: (result: V
       const region=req.page.visualRegions?.find(r=>r.id===input.region.id);
       if(!region || JSON.stringify(region)!==JSON.stringify(input.region)) throw new Error("원본 페이지에 없는 분석 영역입니다.");
       const key=visualKey(req.paper.id,req.page.page,region);
+      if(region.kind==="figure") {
+        const result:VisualResult={regionId:region.id,sentences:[],translations:[]};
+        results.push(result); onResult?.(result); return;
+      }
       const cached=!req.force && loadVisualResult(key);
       if(cached) { results.push(cached); onResult?.(cached); return; }
       const [w,h]=req.page.sourceSize??[612,792];
@@ -393,20 +398,22 @@ export async function translateVisuals(req: VisualRequest, onResult?: (result: V
       const [left,top,right,bottom]=region.box;
       if(!region.box.every(n=>Number.isFinite(n)&&n>=0&&n<=1)||left>=right||top>=bottom) throw new Error("분석 영역 좌표가 올바르지 않습니다.");
       const cropSize:[number,number]=[(right-left)*w,(bottom-top)*h];
-      const crop:PageData={page:req.page.page,text:region.text,sentences:[],extractionVersion:req.page.extractionVersion};
+      const crop:PageData={page:req.page.page,text:region.text,sentences:[],extractionVersion:req.page.extractionVersion,visualRegions:[{...region,box:[0,0,1,1]}]};
       let reviewed=await reviewedPage({...req,page:crop,pageImage:input.image,pageSize:cropSize},infer,controller.signal,false);
-      if(region.kind==="table" && !reviewed.sentences.some(s=>s.kind==="table")) throw new Error("표 구조를 확인하지 못했습니다. 본문과 원문 표는 유지됩니다.");
-      if(region.kind==="figure" && !reviewed.sentences.some(s=>s.kind==="figure")) {
-        reviewed={...reviewed,sentences:[{id:`${req.paper.id}:${req.page.page}:graphic`,documentId:req.paper.id,paragraphId:"graphic",kind:"figure",originalText:"[Figure]",sourceBox:[0,0,1,1],regions:[]},...reviewed.sentences]};
-      }
+      const labels=visualTextSentences(reviewed.sentences);
+      if(region.kind==="equation" && !labels.some(s=>s.kind==="equation")) labels.splice(0,labels.length,{
+        id:`${req.paper.id}:${req.page.page}:layout-equation-original`,documentId:req.paper.id,paragraphId:`${req.page.page}:${region.id}`,
+        originalText:region.text||"[Equation]",kind:"equation",confidence:"uncertain",sourceBox:[0,0,1,1],regions:[],
+      });
+      reviewed={...reviewed,sentences:labels,text:labels.map(s=>s.originalText).join("\n")};
       const translated=await translateText(req,reviewed,currentGuide(req),controller.signal);
       const sentences=reviewed.sentences.map(s=>{
         const local=s.sourceBox!;
         const box:Box=[left+local[0]*(right-left),top+local[1]*(bottom-top),left+local[2]*(right-left),top+local[3]*(bottom-top)];
-        const originalImage=s.kind==="figure"||s.kind==="table"||s.kind==="equation"||s.confidence==="uncertain";
         return {...s,id:`${req.paper.id}:${req.page.page}:${region.id}:${s.id.split(":layout").at(-1)}`,
           visualRegionId:region.id,paragraphId:`${req.page.page}:${region.id}:${s.paragraphId}`,
-          sourceBox:box,sourceImage:originalImage?input.image:undefined,imageBox:originalImage?local:undefined,imageSize:originalImage?cropSize:undefined,
+          sourceBox:box,
+          ...(s.kind==="equation"?{sourceImage:input.image,imageBox:region.kind==="equation"?[0,0,1,1] as Box:local,imageSize:cropSize}:{}),
           regions:[{page:req.page.page,boxes:[[x0+box[0]*w,y0+(1-box[3])*h,x0+box[2]*w,y0+(1-box[1])*h] as Box]}]};
       });
       const result:VisualResult={regionId:region.id,sentences,translations:translated.map((t,i)=>({...t,id:sentences[i].id}))};

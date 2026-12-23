@@ -15,6 +15,7 @@ export const academicInstructions =
   "Do not introduce additional English parentheticals: first-mention bilingual forms are determined by the protected lookup. " +
   "For dialogue and experimental prompts, provide the Korean meaning only; the app displays the exact original separately. " +
   "For GFM tables preserve every row/column and each protected token in its original cell; translate only natural-language labels. " +
+  "Typeset inline mathematical expressions with $...$ and standalone equations with $$...$$ using valid LaTeX, including expressions extracted as plain PDF text. Preserve all symbols, protected tokens and mathematical meaning; never solve, simplify or guess missing structure. " +
   "Keep Markdown and all LaTeX delimiters intact. Return only the requested translations JSON using the supplied short IDs, with one result for every sentence.";
 
 function escape(text: string) { return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
