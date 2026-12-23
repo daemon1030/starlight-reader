@@ -4,6 +4,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import * as db from "./database";
 import * as auth from "./auth";
 import * as ai from "./providers";
+import { setupUpdates } from "./updates";
 import type {
   ChatRequest,
   Note,
@@ -88,6 +89,10 @@ app.whenReady().then(async () => {
   await mkdir(app.getPath("userData"), { recursive: true });
   db.openDatabase();
   createWindow();
+  const updates = setupUpdates(() => window);
+  register("getUpdateState", updates.getState);
+  register("checkForUpdates", updates.check);
+  register("installUpdate", updates.install);
   register("pickPdf", async (folder: string = "", saved: boolean = true) => {
     const result = await dialog.showOpenDialog(window!, {
       filters: [{ name: "PDF", extensions: ["pdf"] }],

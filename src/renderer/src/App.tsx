@@ -46,6 +46,7 @@ import { PdfView } from "./PdfView";
 import { TranslationPage, TranslationActions } from "./TranslationPage";
 import { visiblePage, scrollToPage, scrollWithin } from "./readerScroll";
 import { LibraryPanel } from "./LibraryPanel";
+import { AppUpdates } from "./AppUpdates";
 import { LibraryFolderList, LibraryOpenDialog } from "./LibraryDialogs";
 import { openPdf, extractPage, renderPageImage, alignPage, type PDFDocumentProxy } from "./pdf";
 import {
@@ -402,6 +403,7 @@ function SettingsDialog({
               <option value="dark">다크</option>
             </select>
           </label>
+          <AppUpdates />
         </div>
         <footer>
           <button className="primary" onClick={onClose}>
@@ -2637,6 +2639,7 @@ export default function App() {
           </section>
         </div>
       )}
+      <AppUpdates banner />
       {settingsOpen && (
         <SettingsDialog
           paperId={paper?.id}

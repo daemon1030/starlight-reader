@@ -75,6 +75,39 @@ select:focus-visible {
   color: var(--text);
   overflow: hidden;
 }
+.app-updates {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.app-updates p {
+  color: var(--muted);
+  margin: 8px 0;
+}
+.app-updates button {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 12px;
+}
+.update-banner {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 4px 24px #0002;
+}
+.update-banner p { margin: 0; }
+.update-banner button { flex-shrink: 0; }
 .window-chrome {
   height: 40px;
   flex: none;

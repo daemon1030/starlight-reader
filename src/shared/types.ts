@@ -144,7 +144,17 @@ export const defaultSettings: Settings = {
   theme: "light",
   glossary: "",
 };
+export interface UpdateState {
+  status: "disabled" | "idle" | "checking" | "up-to-date" | "downloading" | "ready" | "error";
+  currentVersion: string;
+  version?: string;
+  percent?: number;
+}
 export interface FolioAPI {
+  getUpdateState(): Promise<UpdateState>;
+  checkForUpdates(): Promise<UpdateState>;
+  installUpdate(): Promise<void>;
+  onUpdateState(fn: (state: UpdateState) => void): () => void;
   pickPdf(folder?: string, saved?: boolean): Promise<Paper[]>;
   importPaths(
     paths: string[],

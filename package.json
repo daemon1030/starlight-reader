@@ -1,6 +1,6 @@
 {
   "name": "starlight-reader",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "AI-powered desktop research paper reader with side-by-side translation, contextual chat, and a personal library.",
   "main": "./out/main/index.js",
@@ -10,11 +10,14 @@
     "preview": "electron-vite preview",
     "test": "vitest run",
     "test:e2e": "npm run build && playwright test",
-    "package:mac": "npm run build && electron-builder --mac",
-    "package:win": "npm run build && electron-builder --win"
+    "package:mac": "npm run build && electron-builder --mac --publish never",
+    "package:win": "npm run build && electron-builder --win --publish never",
+    "release:win": "npm run build && electron-builder --win --x64 --publish always",
+    "release:mac": "npm run build && electron-builder --mac --arm64 --x64 --publish always"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.0",
+    "electron-updater": "^6.8.11",
     "jose": "^6.1.0",
     "katex": "^0.16.22",
     "lucide-react": "^0.468.0",
@@ -45,6 +48,12 @@
   "build": {
     "appId": "app.folio.reader",
     "productName": "StarLight",
+    "publish": {
+      "provider": "github",
+      "owner": "daemon1030",
+      "repo": "starlight-reader",
+      "releaseType": "draft"
+    },
     "icon": "src/renderer/src/assets/starlight-app.png",
     "extraResources": [
       {
@@ -60,11 +69,12 @@
       "package.json"
     ],
     "mac": {
-      "target": "dmg",
+      "target": ["dmg", "zip"],
       "category": "public.app-category.productivity"
     },
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "artifactName": "StarLight-Setup-${version}-${arch}.${ext}"
     }
   }
 }

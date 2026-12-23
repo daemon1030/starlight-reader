@@ -1,6 +1,14 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { FolioAPI, StreamEvent, TranslationEvent } from "../shared/types";
+import type { FolioAPI, StreamEvent, TranslationEvent, UpdateState } from "../shared/types";
 const api: FolioAPI = {
+  getUpdateState: () => ipcRenderer.invoke("getUpdateState"),
+  checkForUpdates: () => ipcRenderer.invoke("checkForUpdates"),
+  installUpdate: () => ipcRenderer.invoke("installUpdate"),
+  onUpdateState: (fn) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: UpdateState) => fn(state);
+    ipcRenderer.on("update-state", listener);
+    return () => ipcRenderer.removeListener("update-state", listener);
+  },
   pickPdf: (folder, saved) => ipcRenderer.invoke("pickPdf", folder, saved),
   importPaths: (paths, folder, saved) =>
     ipcRenderer.invoke("importPaths", paths, folder, saved),
