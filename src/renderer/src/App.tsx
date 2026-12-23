@@ -57,7 +57,6 @@ import {
   type Message,
   type Note,
   type PageData,
-  type PageTranslationTiming,
   type Paper,
   type Provider,
   type Sentence,
@@ -504,9 +503,6 @@ export default function App() {
       completed: number;
       total?: number;
       visualPending?: number;
-      startedAt?: number;
-      bodyMs?: number;
-      bodyCached?: boolean;
     }>>({}),
     [translationErrors, setTranslationErrors] = useState<
       Record<number, string>
@@ -1254,8 +1250,6 @@ export default function App() {
               const requestId = uid();
               ownRequests.set(number, requestId);
               activeRequests.current.set(number, requestId);
-              const startedAt=Date.now(), started=performance.now();
-              let bodyMs:number|undefined, bodyWasCached=Boolean(bodyCached&&!force), bodySucceeded=false;
               let reviewedEntry = entry;
               const oldTranslations = translationRef.current[number];
               const visualTargets=settings.provider==="mock"?[]:(entry.visualRegions??[]).filter(r=>force || !entry.completedVisualRegions?.includes(r.id));
@@ -1279,7 +1273,6 @@ export default function App() {
                 setTranslationProgress(current=>({...current,[number]:{
                   phase:bodyFinished&&visualPending?"layout":"translation",
                   items:[...visible.values()],completed:partial.size,total:bodyPage(reviewedEntry).sentences.length,visualPending,
-                  startedAt,bodyMs,bodyCached:bodyWasCached,
                 }}));
               };
               const applyVisual=(result:VisualResult)=>{
@@ -1293,7 +1286,6 @@ export default function App() {
               progress();
               const unsubscribeTranslation=api.onTranslation(event=>{
                 if(stopped || event.requestId!==requestId) return;
-                if(event.bodyCached!==undefined) bodyWasCached=event.bodyCached;
                 if(event.visualResult) { applyVisual(event.visualResult); return; }
                 if(event.page) {
                   const existing=reviewedEntry;
@@ -1319,8 +1311,6 @@ export default function App() {
                 // Start text translation before rendering or awaiting any visual crop.
                 body=api.translate(request).then(result=>{
                   if(stopped) return;
-                  bodySucceeded=true;
-                  if(bodyPage(entry).sentences.length) bodyMs=performance.now()-started;
                   for(const t of result) committed.set(t.id,t);
                   partial.clear(); commitItems();
                 }).catch(error=>{ if(!stopped) errors.push(errorText(error)); })
@@ -1348,14 +1338,6 @@ export default function App() {
                 };
                 await Promise.all([body,...Array.from({length:Math.min(2,visualTargets.length)},()=>visualWorker())]);
                 if(!stopped) {
-                  const timing:PageTranslationTiming={startedAt,totalMs:performance.now()-started,bodyMs,bodyCached:bodyWasCached,
-                    status:!errors.length?"completed":(bodySucceeded&&bodyPage(entry).sentences.length>0)||visualResults.size>0?"partial":"failed",
-                    provider:settings.provider,model:settings.model,
-                  };
-                  try { await api.savePageTiming(paper.id,number,timing); }
-                  catch(error) { report(error); }
-                  if(stopped) return;
-                  reviewedEntry={...reviewedEntry,translationTiming:timing};
                   applyPage(); commitItems();
                   setPageTranslationError(number,errors.length?errors.join(" / "):undefined);
                   setSavedPageRevision(value=>value+1);
@@ -2256,9 +2238,6 @@ export default function App() {
                               progressTotal={translationProgress[number]?.total}
                               phase={translationProgress[number]?.phase ?? "translation"}
                               visualPending={translationProgress[number]?.visualPending??0}
-                              startedAt={translationProgress[number]?.startedAt}
-                              bodyMs={translationProgress[number]?.bodyMs}
-                              bodyCached={translationProgress[number]?.bodyCached}
                               translating={Boolean(translationProgress[number])}
                               error={translationErrors[number]}
                               hover={settings.sync ? hover : ""}

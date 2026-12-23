@@ -353,17 +353,17 @@ function currentGuide(req: TranslateRequest): TranslationGuide {
 export async function translate(
   req: TranslateRequest,
   onSentence?: (sentence: Translation) => void,
-  onProgress?: (event: Pick<TranslationEvent, "page" | "phase" | "bodyCached">) => void,
+  onProgress?: (event: Pick<TranslationEvent, "page" | "phase">) => void,
 ): Promise<Translation[]> {
   const controller=new AbortController();
   active.set(req.requestId,controller);
   try {
     const page=bodyPage(req.page);
     const cached=!req.force && savedPageTranslation(req.paper.id,page,req.settings);
-    if(cached) { onProgress?.({bodyCached:true}); return cached; }
+    if(cached) return cached;
     // Full-page review remains available for explicit legacy/scanned requests only.
     const reviewed=req.pageImage ? await reviewedPage(req,infer,controller.signal) : academicSentences(page);
-    onProgress?.({page:req.page.visualVersion?req.page:reviewed,phase:"translation",bodyCached:false});
+    onProgress?.({page:req.page.visualVersion?req.page:reviewed,phase:"translation"});
     const result=req.settings.provider==="mock"
       ? reviewed.sentences.map(s=>({id:s.id,text:keepOriginal(s)?s.originalText:`[데모] ${s.originalText}`}))
       : await translateText(req,reviewed,currentGuide(req),controller.signal,onSentence);

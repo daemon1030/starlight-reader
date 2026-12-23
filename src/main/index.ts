@@ -131,7 +131,6 @@ app.whenReady().then(async () => {
     db.savePages(id, pages),
   );
   register("loadPages", db.loadPages);
-  register("savePageTiming", db.savePageTiming);
   register("translate", (req: TranslateRequest) =>
     ai.translate(req, (sentence) =>
       window?.webContents.send("translation", { requestId: req.requestId, sentence }),

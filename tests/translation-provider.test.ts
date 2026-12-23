@@ -134,9 +134,7 @@ it("reuses a saved page without calling the AI again", async () => {
   vi.mocked(loadTranslation).mockReturnValueOnce(cached);
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
-  const progress=vi.fn();
-  expect(await translate(request,undefined,progress)).toEqual(cached);
-  expect(progress).toHaveBeenCalledWith({bodyCached:true});
+  expect(await translate(request)).toEqual(cached);
   expect(fetch).not.toHaveBeenCalled();
   expect(saveTranslation).not.toHaveBeenCalled();
 });
