@@ -97,6 +97,39 @@ export function detectVisualRegions(items: TextFragment[], width: number, height
     if (area<.003 || area>.98 || (area>.65 && text.length>300) || graphic[2]-graphic[0]<25 || graphic[3]-graphic[1]<20) continue;
     candidates.push({kind:"figure",box:normalize(graphic)});
   }
+  // Some vector charts expose text labels but no single graphic bounding box.
+  // Use a nearby caption and sparse rows in the same column to locate those labels.
+  const caption = /^(?:fig(?:ure)?\.?|table)\s+[A-Z]?\d+[a-z]?(?:\s*[.:|–—-]|\s*$)/i;
+  const cellBox = (cell: typeof cells[number][number]) => cell.items.map(fragmentBox).reduce(union);
+  const sparse = (cell: typeof cells[number][number]) =>
+    (cell.text.match(/\p{L}{2,}/gu)?.length ?? 0) < 5 &&
+    cellBox(cell)[2]-cellBox(cell)[0] < width*.28;
+  const middle = origin[0]+width/2;
+  const twoColumns = cells.flat().filter(c=>!sparse(c)&&cellBox(c)[2]<=middle+2).length>=2 &&
+    cells.flat().filter(c=>!sparse(c)&&c.x>=middle-2).length>=2;
+  for (let i=0;i<rows.length;i++) {
+    for (const label of cells[i].filter(c=>caption.test(c.text))) {
+      const table=/^table/i.test(label.text), box=cellBox(label);
+      const size=Math.max(...label.items.map(f=>f.height),8);
+      const minX=twoColumns&&label.x>=middle-2?middle-2:origin[0];
+      const maxX=twoColumns&&box[2]<=middle+2?middle+2:origin[0]+width;
+      for (const step of table?[-1,1]:[-1]) {
+        const found: typeof cells[number] = [];
+        let lastY=rows[i].y;
+        for(let j=i+step;j>=0&&j<rows.length;j+=step) {
+          const local=cells[j].filter(c=>c.x>=minX&&cellBox(c)[2]<=maxX);
+          if(!local.length) continue;
+          if(Math.abs(rows[j].y-lastY)>size*6 || Math.abs(rows[j].y-rows[i].y)>width*.55) break;
+          if(local.some(c=>caption.test(c.text)||!sparse(c)||c.items.some(f=>f.height>size*1.25))) break;
+          found.push(...local);
+          lastY=rows[j].y;
+        }
+        if(found.length>=2&&(table||found.some(c=>/^\s*[+−-]?\d[\d.,%±+−–— ]*\s*$/.test(c.text))||new Set(found.map(c=>Math.round(c.x/10))).size>1)) {
+          candidates.push({kind:table?"table":"figure",box:normalize(found.map(cellBox).reduce(union))});
+        }
+      }
+    }
+  }
   // Join overlapping graphic pieces and nested table rules, without swallowing adjacent prose.
   const merged: typeof candidates = [];
   for (const candidate of candidates) {

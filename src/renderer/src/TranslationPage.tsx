@@ -3,7 +3,7 @@ import { CircleAlert, Languages, Loader2, Play, RefreshCw } from "lucide-react";
 import type { PageData, Sentence, Translation } from "../../shared/types";
 import { AcademicBlock } from "./AcademicBlock";
 import { hasLanguageText } from "../../shared/visual-text";
-import { isFigureContent } from "../../shared/visual-page";
+import { isExcludedVisualContent } from "../../shared/visual-page";
 
 interface ActionsProps {
   onTranslate(): void;
@@ -117,7 +117,7 @@ export function TranslationPage({
         data.sentences.map((sentence, i) => {
           const originalEquation=sentence.kind==="equation" && Boolean(sentence.sourceImage || (data.sourceImage && sentence.sourceBox));
           const text = translationMap.get(sentence.id) ?? (sentence.visualRegionId ? sentence.originalText : undefined);
-          if (!text || isFigureContent(data,sentence) || (sentence.kind!=="equation" && !hasLanguageText(sentence.originalText)) || sentence.kind==="figure" || (sentence.confidence==="uncertain"&&!originalEquation) ||
+          if (!text || isExcludedVisualContent(data,sentence) || (sentence.kind!=="equation" && !hasLanguageText(sentence.originalText)) || (sentence.confidence==="uncertain"&&!originalEquation) ||
             (sentence.visualRegionId&&!data.completedVisualRegions?.includes(sentence.visualRegionId)&&!originalEquation)) return null;
           return (
             <Fragment key={sentence.id}>
@@ -155,8 +155,8 @@ export function TranslationPage({
       ) : null}
       {translating && (
         <div className="translation-progress" role="status">
-          <Loader2 size={20} className="spin" /> {phase === "image" ? "페이지 이미지 준비 중" : phase === "guide" ? "논문 용어 정리 중" : phase === "layout" ? "표·이미지 분석 중" : "본문 번역 중"}
-          {visualPending > 0 && <span>· {phase === "layout" ? "" : "표·이미지 "}{visualPending}개 처리 중</span>}
+          <Loader2 size={20} className="spin" /> {phase === "image" ? "페이지 이미지 준비 중" : phase === "guide" ? "논문 용어 정리 중" : phase === "layout" ? "수식·스캔 분석 중" : "본문 번역 중"}
+          {visualPending > 0 && <span>· {phase === "layout" ? "" : "수식·스캔 "}{visualPending}개 처리 중</span>}
           {elapsed > 0 && <span aria-hidden="true">· {elapsed}초 경과</span>}
           {data && phase === "translation" && ` (${completed}/${progressTotal ?? data.sentences.length}문장)`}
         </div>

@@ -17,7 +17,7 @@ import type {
 } from "../shared/types";
 import { defaultSettings, PAGE_LAYOUT_VERSION } from "../shared/types";
 import { layoutKey, guideKey, visualKey } from "./content-key";
-import { mergeVisualResult } from "../shared/visual-page";
+import { mergeVisualResult, needsVisualTranslation } from "../shared/visual-page";
 
 let db: DatabaseSync;
 export function openDatabase() {
@@ -301,7 +301,7 @@ export const loadPages = (id: string) => {
     let result = layout?.applied && layout.page.layoutVersion === PAGE_LAYOUT_VERSION &&
       (page.layoutVersion === PAGE_LAYOUT_VERSION || layout.rawKey === layoutKey(id, page))
       ? layout.page : page;
-    for (const region of result.visualRegions ?? []) {
+    for (const region of (result.visualRegions ?? []).filter(needsVisualTranslation)) {
       const visual = loadVisualResult(visualKey(id,result.page,region));
       if (visual) result=mergeVisualResult(result,visual);
     }

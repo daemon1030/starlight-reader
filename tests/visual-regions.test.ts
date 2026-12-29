@@ -1,18 +1,18 @@
 import { expect, it } from "vitest";
 import { detectVisualRegions, graphicalBounds, insideRegion } from "../src/renderer/src/visualRegions";
 import type { TextFragment } from "../src/renderer/src/parse";
-import { bodyPage, mergeVisualResult, isFigureContent, needsVisualTranslation } from "../src/shared/visual-page";
+import { bodyPage, mergeVisualResult, isExcludedVisualContent, needsVisualTranslation } from "../src/shared/visual-page";
 import type { PageData, VisualResult } from "../src/shared/types";
 
 const text=(str:string,x:number,y:number,width=60):TextFragment=>({str,width,height:10,transform:[10,0,0,10,x,y]});
-it("hides cached figure labels while keeping the surrounding caption and table text",()=>{
+it("hides cached figure and table labels while keeping surrounding captions",()=>{
   const page:PageData={page:1,text:"",sentences:[],visualRegions:[{id:"fig",kind:"figure",box:[.1,.1,.8,.5],text:"Axis"},{id:"tab",kind:"table",box:[.1,.7,.8,.9],text:"Model"}]};
   const sentence={id:"label",documentId:"p",paragraphId:"a",originalText:"Axis",regions:[]};
-  expect(isFigureContent(page,{...sentence,visualRegionId:"fig"})).toBe(true);
-  expect(isFigureContent(page,{...sentence,sourceBox:[.2,.2,.4,.3]})).toBe(true);
-  expect(isFigureContent(page,{...sentence,kind:"caption",sourceBox:[.1,.55,.8,.6]})).toBe(false);
-  expect(isFigureContent(page,{...sentence,visualRegionId:"tab"})).toBe(false);
-  expect(page.visualRegions!.filter(needsVisualTranslation).map(r=>r.id)).toEqual(["tab"]);
+  expect(isExcludedVisualContent(page,{...sentence,visualRegionId:"fig"})).toBe(true);
+  expect(isExcludedVisualContent(page,{...sentence,sourceBox:[.2,.2,.4,.3]})).toBe(true);
+  expect(isExcludedVisualContent(page,{...sentence,kind:"caption",sourceBox:[.1,.55,.8,.6]})).toBe(false);
+  expect(isExcludedVisualContent(page,{...sentence,visualRegionId:"tab"})).toBe(true);
+  expect(page.visualRegions!.filter(needsVisualTranslation).map(r=>r.id)).toEqual([]);
 });
 it("isolates aligned numeric tables while leaving surrounding prose and captions in the body",()=>{
   const body=text("The method improves accuracy.",60,740,230);
@@ -61,4 +61,13 @@ it("merges each completed region without changing body sentence IDs or body cach
   expect(merged.completedVisualRegions).toEqual(["v"]);
   expect(merged.text).toContain("| Data |");
   expect(mergeVisualResult(merged,result).sentences).toHaveLength(2);
+});
+
+it("detects text-only figure labels near a caption without swallowing the second column",()=>{
+  const labels=[text("100",65,700,15),text("Accuracy",125,690,40),text("75",65,680,11),text("50",65,660,11),text("Epoch",135,645,25),text("0",85,630,5),text("20",160,630,10)];
+  const prose=[text("The experimental setup is described in this section.",305,700,215),text("Training accuracy increased steadily over time.",305,680,215),text("The results are discussed in the next section.",60,580,220)];
+  const caption=text("Figure 1: Accuracy across training epochs.",60,610,220);
+  const regions=detectVisualRegions([...labels,...prose,caption],595,842,[]);
+  expect(labels.every(item=>regions.some(r=>insideRegion(item,r.box,595,842)))).toBe(true);
+  expect([...prose,caption].every(item=>!regions.some(r=>insideRegion(item,r.box,595,842)))).toBe(true);
 });

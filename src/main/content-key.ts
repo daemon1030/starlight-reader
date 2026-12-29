@@ -12,6 +12,6 @@ export function guideKey(documentId: string, glossary: string) {
   return createHash("sha256").update(JSON.stringify(["academic-guide-v1", documentId, glossary])).digest("hex");
 }
 export function visualKey(documentId: string, page: number, region: VisualRegion) {
-  const version=region.kind==="scan"?"scan-original-math-v5":region.kind==="equation"?"equation-original-copy-v4":"visual-text-v2";
+  const version=region.kind==="scan"?"scan-original-math-v6":region.kind==="equation"?"equation-original-copy-v4":"visual-text-v2";
   return "visual:" + createHash("sha256").update(JSON.stringify([version,documentId,page,region])).digest("hex");
 }

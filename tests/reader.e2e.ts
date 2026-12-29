@@ -102,9 +102,7 @@ test("preserves legacy full-page layouts, atomic caches and document glossaries"
     await expect(secondTranslation).toHaveClass(/hovered/);
     await expect(pane.locator(".dialogue-original")).toContainText("Round1: How many people?");
     await expect(pane.locator("table")).toHaveCount(0);
-    await expect(pane.locator(".academic-visual-text")).toContainText("모델");
-    await expect(pane.locator(".academic-visual-text")).toContainText("점수");
-    await expect(pane.locator(".academic-visual-text")).not.toContainText("94.6");
+    await expect(pane.locator(".academic-visual-text")).toHaveCount(0);
     await expect(secondTranslation).toContainText("94.6");
     await expect(pane.getByRole("img",{name:"원본 수식",exact:true})).toHaveCount(2);
     const equationCopies=pane.getByRole("button",{name:"수식 LaTeX 복사",exact:true});
@@ -115,7 +113,7 @@ test("preserves legacy full-page layouts, atomic caches and document glossaries"
     await expect(pane).toContainText("Original Author. https://example.org/2026.paper");
     await expect(pane.getByRole("status")).toHaveCount(0);
     await screen.reload();
-    await expect(pane.locator(".academic-visual-text")).toContainText("점수");
+    await expect(pane.locator(".academic-visual-text")).toHaveCount(0);
     await expect(pane).not.toContainText("기존 번역 유지");
     const guide = await screen.evaluate(id=>window.folio.getTranslationGuide(id,""),paper.id);
     expect(guide?.terms[0].korean).toBe("아첨 성향");

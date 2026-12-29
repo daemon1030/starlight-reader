@@ -127,7 +127,7 @@ for (const concurrency of [3,10]) test(`translates ${concurrency} pages concurre
   } finally { await application.close(); }
 });
 
-for(const scan of [false,true]) test(scan?"OCRs an image-only scan while preserving the normal text fast path":"shows body translation while table and image requests are pending, then restores each cache",async()=>{
+for(const scan of [false,true]) test(scan?"OCRs an image-only scan while preserving the normal text fast path":"excludes table and figure contents from translation and restores the body cache",async()=>{
   const dir=await mkdtemp(join(tmpdir(),"starlight-regions-"));
   const file=join(dir,"regions.pdf");await writeFile(file,fixturePdf(scan));
   const application=await electron.launch({args:["."],env:{...process.env,FOLIO_TEST_DATA:dir}});
@@ -166,33 +166,29 @@ for(const scan of [false,true]) test(scan?"OCRs an image-only scan while preserv
     expect(page.visualRegions?.map(r=>r.kind)).toEqual(scan?["scan"]:["table","figure"]);
     const pane=screen.locator('.translated-paper[data-page="1"]');
     await screen.locator('.reader-page-card[data-page="1"] .translation-action-rail').getByRole("button",{name:scan?"페이지 번역":"모든 페이지 시작",exact:true}).click();
-    await expect.poll(()=>application.evaluate(()=>(globalThis as typeof globalThis & {finishRegions:Array<()=>void>}).finishRegions.length)).toBe(scan?1:2);
+    if(scan) await expect.poll(()=>application.evaluate(()=>(globalThis as typeof globalThis & {finishRegions:Array<()=>void>}).finishRegions.length)).toBe(1);
     if(!scan) {
       await expect(pane).toContainText("본문을 먼저 번역했습니다.");
       await expect(pane).toContainText("실험 결과도 바로 표시합니다.");
       await expect(screen.locator('.translated-paper[data-page="2"]')).toContainText("본문을 먼저 번역했습니다.");
-      await expect(pane.getByRole("status")).toContainText("표·이미지");
+      await expect(pane.getByRole("status")).toHaveCount(0);
       await expect(pane.locator("img")).toHaveCount(0);
       const calls=await application.evaluate(()=>(globalThis as typeof globalThis & {calls:Array<{visual:boolean;text:string}>}).calls);
       expect(calls[0].visual).toBe(false);
-      expect(calls.filter(c=>c.visual).every(c=>!c.text.includes("Training label"))).toBe(true);
-      expect(calls.filter(c=>!c.visual).every(c=>!JSON.stringify(JSON.parse(c.text).sentences).includes("Training label"))).toBe(true);
+      expect(calls.filter(c=>c.visual)).toHaveLength(0);
+      expect(calls.filter(c=>!c.visual).every(c=>!/Training label|Baseline|Score|0\.8|0\.9/.test(JSON.stringify(JSON.parse(c.text).sentences)))).toBe(true);
       expect((await screen.evaluate(id=>window.folio.cachedTranslations(id,{provider:"openai",model:"test",autoTranslate:false,sync:true,mode:"smart",theme:"light",glossary:""}),paper.id))[1]).toEqual(expect.arrayContaining([expect.objectContaining({text:"본문을 먼저 번역했습니다."})]));
-      await screen.screenshot({path:"test-results/body-before-visuals.png"});
+      expect(page.sentences.every(s=>!s.visualRegionId)).toBe(true);
     }
     await application.evaluate(()=>(globalThis as typeof globalThis & {finishRegions:Array<()=>void>}).finishRegions.forEach(finish=>finish()));
-    if(!scan) {
-      await expect.poll(()=>application.evaluate(()=>(globalThis as typeof globalThis & {finishRegions:Array<()=>void>}).finishRegions.length)).toBe(2);
-      await application.evaluate(()=>(globalThis as typeof globalThis & {finishRegions:Array<()=>void>}).finishRegions.forEach(finish=>finish()));
-    }
     await expect(pane.getByRole("status")).toHaveCount(0);
     await expect(pane).toContainText("그림 1. 전체 결과입니다.");
     await expect(pane).not.toContainText("Training label");
-    if(!scan) { await expect(pane).toContainText("모델"); await expect(pane).toContainText("점수"); await expect(pane).not.toContainText("0.8"); await expect(pane).not.toContainText("0.9"); }
+    if(!scan) { await expect(pane).not.toContainText("모델"); await expect(pane).not.toContainText("점수"); await expect(pane).not.toContainText("0.8"); await expect(pane).not.toContainText("0.9"); }
     await expect(pane.locator("img")).toHaveCount(0);
     await expect(pane.locator("table")).toHaveCount(0);
     const completed=(await screen.evaluate(id=>window.folio.loadPages(id),paper.id))[0];
-    expect(completed.completedVisualRegions).toHaveLength(1);
+    expect(completed.completedVisualRegions??[]).toHaveLength(scan?1:0);
     const before=await application.evaluate(()=>(globalThis as typeof globalThis & {calls:unknown[]}).calls.length);
     await screen.reload();
     await expect(pane).toContainText("그림 1. 전체 결과입니다.");
@@ -200,9 +196,10 @@ for(const scan of [false,true]) test(scan?"OCRs an image-only scan while preserv
     if(!scan) {
       await application.evaluate(()=>(globalThis as typeof globalThis & {visualFailure:boolean}).visualFailure=true);
       await pane.getByRole("button",{name:"다시 번역",exact:true}).click();
-      await expect(pane.getByRole("alert")).toContainText("visual unavailable");
+      await expect(pane.getByRole("status")).toHaveCount(0);
+      await expect(pane.getByRole("alert")).toHaveCount(0);
       await expect(pane).toContainText("본문을 먼저 번역했습니다.");
-      await expect(pane).toContainText("점수");
+      await expect(pane).not.toContainText("점수");
       await expect(pane.locator("img")).toHaveCount(0);
     }
   } finally {await application.close();}

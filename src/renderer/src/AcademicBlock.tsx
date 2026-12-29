@@ -7,7 +7,8 @@ import rehypeKatex from "rehype-katex";
 import type { PageData, Sentence } from "../../shared/types";
 import { normalizeMathMarkdown, validMathMarkdown } from "../../shared/math-markdown";
 import { originalContent } from "../../shared/original-content";
-import { hasLanguageText, tableTextPairs } from "../../shared/visual-text";
+import { hasLanguageText } from "../../shared/visual-text";
+import { isExcludedVisualContent } from "../../shared/visual-page";
 
 function Markdown({ text, inline = false }: { text: string; inline?: boolean }) {
   return <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]}
@@ -41,15 +42,13 @@ function EquationBlock({sentence,data}:{sentence:Sentence;data:PageData}) {
   </div>;
 }
 export function AcademicBlock({ sentence, text, data }: { sentence: Sentence; text: string; data: PageData }) {
+  if (isExcludedVisualContent(data, sentence)) return null;
   if(sentence.kind==="equation") return <EquationBlock sentence={sentence} data={data} />;
   if(sentence.visualRegionId && !data.completedVisualRegions?.includes(sentence.visualRegionId)) return null;
-  if(sentence.kind==="figure"||!hasLanguageText(sentence.originalText)) return null;
+  if(!hasLanguageText(sentence.originalText)) return null;
   if (originalContent(sentence, data)) text = sentence.originalText;
   const fallback = sentence.confidence === "uncertain";
   if (fallback) return null;
-  if(sentence.kind==="table") return <div className="academic-block academic-visual-text">{tableTextPairs(sentence.originalText,text).map((label,index)=>(
-    <div key={index}><Markdown text={label.text} /></div>
-  ))}</div>;
   return <div className={`academic-block academic-${sentence.kind ?? "paragraph"}`}>
     {sentence.kind === "dialogue" && text !== sentence.originalText && <blockquote className="dialogue-original" lang="en"><Markdown text={sentence.originalText} /></blockquote>}
     <div className="academic-content"><Markdown text={text} inline={sentence.kind === "paragraph"} />{sentence.kind === "paragraph" ? " " : null}</div>

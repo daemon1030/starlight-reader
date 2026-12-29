@@ -12,7 +12,7 @@ import type {
 } from "../shared/types";
 import { apiKey, oauthToken } from "./auth";
 import { translationStream } from "./translation-stream";
-import { PAGE_EXTRACTION_VERSION, PAGE_LAYOUT_VERSION } from "../shared/types";
+import { PAGE_EXTRACTION_VERSION } from "../shared/types";
 import { reviewedPage } from "./academic-translation";
 import { abortable } from "../shared/abortable";
 import { academicInstructions, keepOriginal, prepareSentence } from "./translation-policy";
@@ -25,7 +25,7 @@ import {
   saveTranslation,
   loadTranslationGuide, loadVisualResult, saveVisualResult,
 } from "./database";
-import { bodyPage } from "../shared/visual-page";
+import { bodyPage, needsVisualTranslation } from "../shared/visual-page";
 import { visualKey } from "./content-key";
 import { academicSentences } from "../shared/academic-sentences";
 import { visualTextSentences } from "../shared/visual-text";
@@ -249,9 +249,9 @@ export function cachedTranslations(
 ): Record<number, Translation[]> {
   const result: Record<number, Translation[]> = {};
   for (const page of loadPages(documentId)) {
-    if (page.extractionVersion !== PAGE_EXTRACTION_VERSION && page.layoutVersion !== PAGE_LAYOUT_VERSION) continue;
+    if (page.extractionVersion !== PAGE_EXTRACTION_VERSION) continue;
     const cached = savedPageTranslation(documentId, page, settings);
-    const visual=(page.visualRegions??[]).flatMap(region=>loadVisualResult(visualKey(documentId,page.page,region))?.translations??[]);
+    const visual=(page.visualRegions??[]).filter(needsVisualTranslation).flatMap(region=>loadVisualResult(visualKey(documentId,page.page,region))?.translations??[]);
     if (cached || visual.length) result[page.page] = [...(cached??[]),...visual];
   }
   return result;
@@ -363,7 +363,7 @@ export async function translate(
     const cached=!req.force && savedPageTranslation(req.paper.id,page,req.settings);
     if(cached) return cached;
     // Full-page review remains available for explicit legacy/scanned requests only.
-    const reviewed=req.pageImage ? await reviewedPage(req,infer,controller.signal) : academicSentences(page);
+    const reviewed=bodyPage(req.pageImage ? await reviewedPage(req,infer,controller.signal) : academicSentences(page));
     onProgress?.({page:req.page.visualVersion?req.page:reviewed,phase:"translation"});
     const result=req.settings.provider==="mock"
       ? reviewed.sentences.map(s=>({id:s.id,text:keepOriginal(s)?s.originalText:`[데모] ${s.originalText}`}))
@@ -387,7 +387,7 @@ export async function translateVisuals(req: VisualRequest, onResult?: (result: V
       const region=req.page.visualRegions?.find(r=>r.id===input.region.id);
       if(!region || JSON.stringify(region)!==JSON.stringify(input.region)) throw new Error("원본 페이지에 없는 분석 영역입니다.");
       const key=visualKey(req.paper.id,req.page.page,region);
-      if(region.kind==="figure") {
+      if(!needsVisualTranslation(region)) {
         const result:VisualResult={regionId:region.id,sentences:[],translations:[]};
         results.push(result); onResult?.(result); return;
       }

@@ -4,13 +4,15 @@ import type {
   PDFDocumentProxy,
   PDFPageProxy,
   TextItem,
+  StructTreeNode,
 } from "pdfjs-dist/types/src/display/api";
-import { buildPage, translationItems } from "./parse";
+import { buildPage, translationItems, type TextFragment } from "./parse";
 import { withoutIconCatalogs } from "./iconCatalog";
 import { alignSentences } from "./sentenceAlignment";
 import type { PageData, Sentence, VisualRegion, VisualInput } from "../../shared/types";
 import { abortable } from "../../shared/abortable";
 import { detectVisualRegions, graphicalBounds, insideRegion } from "./visualRegions";
+import { needsVisualTranslation } from "../../shared/visual-page";
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export { pdfjs };
 export type { PDFDocumentProxy, PDFPageProxy };
@@ -35,24 +37,47 @@ export async function extractPage(
   number: number,
 ) {
   const page = await doc.getPage(number);
-  const content = await page.getTextContent();
+  const [content, tree] = await Promise.all([
+    page.getTextContent({ includeMarkedContent: true }),
+    page.getStructTree().catch(() => null),
+  ]);
+  const excludedIds = new Set<string>();
+  function visit(node: StructTreeNode, excluded = false) {
+    const insideVisual = node.role === "Caption" ? false : excluded ||
+      /^(?:Figure|Table|TR|TH|TD|THead|TBody|TFoot)$/.test(node.role);
+    for (const child of node.children) {
+      if ("role" in child) visit(child, insideVisual);
+      else if (insideVisual && child.type === "content") excludedIds.add(child.id);
+    }
+  }
+  if (tree) visit(tree);
+  const stack: boolean[] = [];
+  const fragments: TextFragment[] = [];
+  for (const item of content.items) {
+    if ("str" in item) {
+      if (!stack.some(Boolean)) fragments.push(item);
+    } else if (item.type === "endMarkedContent") stack.pop();
+    else stack.push(excludedIds.has(item.id));
+  }
   const width = page.view[2]-page.view[0], height = page.view[3]-page.view[1];
-  const items = translationItems(withoutIconCatalogs(content.items.filter((item): item is TextItem => "str" in item)),width,height);
-  const fullText=buildPage(id,number,items,width,height).text;
+  const items = translationItems(withoutIconCatalogs(fragments),width,height);
   const operators = await page.getOperatorList();
   const visualRegions = detectVisualRegions(items, width, height, graphicalBounds(operators, pdfjs.OPS), page.view);
+  const visibleItems = items.filter(item => !visualRegions.some(region =>
+    !needsVisualTranslation(region) && insideRegion(item,region.box,width,height,page.view)));
+  const fullText = buildPage(id,number,visibleItems,width,height).text;
   const body = buildPage(
     id,
     number,
-    items.filter(item => !visualRegions.some(region=>insideRegion(item,region.box,width,height,page.view))),
+    visibleItems.filter(item => !visualRegions.some(region=>insideRegion(item,region.box,width,height,page.view))),
     width, height,
   );
   const sentences = [...body.sentences];
-  for (const region of visualRegions) {
+  for (const region of visualRegions.filter(needsVisualTranslation)) {
     const [left,top,right,bottom]=region.box;
     const placeholder: Sentence = {
       id:`${id}:${number}:${region.id}`, documentId:id, paragraphId:`${number}:${region.id}`,
-      originalText:region.text || (region.kind==="table"?"[Table]":"[Figure]"),
+      originalText:region.text || (region.kind==="equation"?"[Equation]":"[Original region]"),
       kind:region.kind==="scan"?"figure":region.kind, confidence:"uncertain", visualRegionId:region.id,
       sourceBox:region.box,
       regions:[{page:number,boxes:[[page.view[0]+left*width,page.view[1]+(1-bottom)*height,page.view[0]+right*width,page.view[1]+(1-top)*height]]}],

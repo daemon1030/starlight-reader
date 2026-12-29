@@ -52,7 +52,6 @@ import { openPdf, extractPage, renderVisualInput, alignPage, type PDFDocumentPro
 import {
   defaultSettings,
   PAGE_EXTRACTION_VERSION,
-  PAGE_LAYOUT_VERSION,
   type AuthStatus,
   type ChatSession,
   type Message,
@@ -1010,7 +1009,7 @@ export default function App() {
       setChatSessions(savedSessions);
       activateChatSession(selectedSession?.id ?? null, savedMessages);
       const cache = Object.fromEntries(saved
-        .filter((item) => item.layoutVersion === PAGE_LAYOUT_VERSION || (item.extractionVersion === PAGE_EXTRACTION_VERSION && item.visualVersion === 1))
+        .filter((item) => item.extractionVersion === PAGE_EXTRACTION_VERSION && (item.layoutVersion || item.visualVersion === 1))
         .map((item) => [item.page, item]));
       setPages(cache);
       pagesRef.current = cache;
@@ -1334,9 +1333,9 @@ export default function App() {
                       const response=await api.translateVisuals({...request,visuals:[input]});
                       if(stopped) return;
                       response.results.forEach(applyVisual);
-                      if(response.warnings.length) errors.push("표·이미지 분석: "+response.warnings.join(" / "));
+                      if(response.warnings.length) errors.push("수식·스캔 분석: "+response.warnings.join(" / "));
                       });
-                    } catch(error) { if(!stopped) errors.push("표·이미지 분석: "+errorText(error)); }
+                    } catch(error) { if(!stopped) errors.push("수식·스캔 분석: "+errorText(error)); }
                     finally { visualPending--; progress(); }
                   }
                 };

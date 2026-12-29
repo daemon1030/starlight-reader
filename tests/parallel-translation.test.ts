@@ -7,11 +7,11 @@ import { translate, translateVisuals, cancel, cachedTranslations } from "../src/
 import { loadPages,loadAppliedTranslation,loadVisualResult,saveVisualResult,saveTranslation,saveTranslationGuide,savePageLayout } from "../src/main/database";
 import { mergeVisualResult } from "../src/shared/visual-page";
 
-const region={id:"table",kind:"table" as const,box:[.2,.3,.7,.6] as [number,number,number,number],text:"Model Score Baseline 1"};
+const region={id:"scan",kind:"scan" as const,box:[.2,.3,.7,.6] as [number,number,number,number],text:"Scanned text"};
 const req:VisualRequest={requestId:"parallel",paper:{id:"p",title:"Paper",path:"",folder:"",pages:1,lastPage:1,updatedAt:0,saved:true},
   page:{page:1,text:"Ordinary body.",extractionVersion:PAGE_EXTRACTION_VERSION,visualVersion:1,sourceSize:[600,800],visualRegions:[region],sentences:[
     {id:"body",documentId:"p",paragraphId:"body",originalText:"Ordinary body.",kind:"paragraph",regions:[]},
-    {id:"table-placeholder",documentId:"p",paragraphId:"table",originalText:region.text,kind:"table",confidence:"uncertain",visualRegionId:"table",regions:[]},
+    {id:"scan-placeholder",documentId:"p",paragraphId:"scan",originalText:region.text,kind:"figure",confidence:"uncertain",visualRegionId:"scan",regions:[]},
   ]},settings:{...defaultSettings,provider:"openai",model:"test"},previous:"",next:"",abstract:"Context",visuals:[{region,image:"data:image/png;base64,AA=="}]};
 const response=(value:unknown)=>new Response(`data: ${JSON.stringify({type:"response.output_text.delta",delta:JSON.stringify(value)})}\n\ndata: {"type":"response.completed"}\n\n`);
 beforeEach(()=>vi.mocked(loadPages).mockReturnValue([]));
@@ -21,9 +21,9 @@ it("streams and saves body text while visual analysis is still blocked, without 
   let finish!:()=>void;
   const fetch=vi.fn(async (_url:unknown,init?:RequestInit)=>{
     const request=JSON.parse(String(init?.body));
-    if(request.instructions.startsWith("Read the VISIBLE")) return new Promise<Response>(resolve=>{finish=()=>resolve(response({blocks:[{kind:"table",text:"| Model | Score |\n| --- | --- |\n| Baseline | 1 |",confidence:"high",box:{left:.1,top:.2,right:.9,bottom:.8}}]}));});
+    if(request.instructions.startsWith("Read the VISIBLE")) return new Promise<Response>(resolve=>{finish=()=>resolve(response({blocks:[{kind:"caption",text:"Results from the experiment.",confidence:"high",box:{left:.1,top:.2,right:.9,bottom:.8}}]}));});
     const input=JSON.parse(request.input[0].content);
-    return response({translations:input.sentences.map((s:{id:string;text:string})=>({id:s.id,text:s.text.replace("Ordinary body.","즉시 본문 번역").replace("Model","모델").replace("Score","점수")}))});
+    return response({translations:input.sentences.map((s:{id:string;text:string})=>({id:s.id,text:s.text.replace("Ordinary body.","즉시 본문 번역").replace("Results from the experiment.","실험 결과입니다.")}))});
   });
   vi.stubGlobal("fetch",fetch);
   let visualFinished=false;
@@ -40,7 +40,7 @@ it("streams and saves body text while visual analysis is still blocked, without 
   finish();
   const {results,warnings}=await visual;
   expect(warnings).toEqual([]);expect(results).toHaveLength(1);
-  expect(results[0].translations.map(t=>t.text)).toEqual(["모델","점수","Baseline"]);
+  expect(results[0].translations.map(t=>t.text)).toEqual(["실험 결과입니다."]);
   expect(results[0].sentences.every(s=>!s.sourceImage)).toBe(true);
   expect(results[0].sentences[0].sourceBox?.[0]).toBeCloseTo(.25);
   expect(results[0].sentences[0].sourceBox?.[3]).toBeCloseTo(.54);
@@ -48,10 +48,10 @@ it("streams and saves body text while visual analysis is still blocked, without 
   expect(savePageLayout).not.toHaveBeenCalled();
 });
 
-it("skips figure OCR and ignores cached figure labels without making an AI request",async()=>{
+for(const kind of ["figure","table"] as const) it(`skips ${kind} OCR and ignores cached labels without making an AI request`,async()=>{
   const fetch=vi.fn(async()=>response({no_text:true,blocks:[]}));
   vi.stubGlobal("fetch",fetch);
-  const graphic={...req.visuals[0].region,kind:"figure" as const,text:"Training label 0.8 0.9 100%"};
+  const graphic={...req.visuals[0].region,kind,text:"Training label 0.8 0.9 100%"};
   vi.mocked(loadVisualResult).mockReturnValue({regionId:graphic.id,sentences:[{...req.page.sentences[0],visualRegionId:graphic.id}],translations:[{id:"body",text:"기존 그림 라벨"}]});
   const result=await translateVisuals({...req,page:{...req.page,visualRegions:[graphic]},visuals:[{region:graphic,image:req.visuals[0].image}]});
   expect(result.warnings).toEqual([]);
@@ -121,8 +121,8 @@ it("reuses visual caches and keeps the body cache key stable after merging regio
   cachedTranslations("p",req.settings);
   expect(vi.mocked(loadAppliedTranslation).mock.calls.at(-1)![0]).toBe(key);
 });
-it("keeps completed legacy layout translations after the raw extraction version changes",()=>{
+it("requires re-extraction of legacy layouts that may contain visual labels",()=>{
   vi.mocked(loadPages).mockReturnValue([{...req.page,extractionVersion:PAGE_EXTRACTION_VERSION-1,layoutVersion:1,visualRegions:[]}]);
   vi.mocked(loadAppliedTranslation).mockReturnValue([{id:"body",text:"저장된 본문"}]);
-  expect(cachedTranslations("p",req.settings)[1]).toEqual([{id:"body",text:"저장된 본문"}]);
+  expect(cachedTranslations("p",req.settings)[1]).toBeUndefined();
 });
